@@ -26,6 +26,11 @@ DEFAULT_PORT = 8765
 class ViewerRequestHandler(http.server.SimpleHTTPRequestHandler):
     """Serve project files without cache so edits show up on reload."""
 
+    # HTTP/1.1 keep-alive: the viewer streams hundreds of small chunk GLBs
+    # from this server, and reusing six connections is far faster than opening
+    # a new TCP connection per file (HTTP/1.0 default).
+    protocol_version = "HTTP/1.1"
+
     extensions_map = {
         **http.server.SimpleHTTPRequestHandler.extensions_map,
         ".html": "text/html; charset=utf-8",
@@ -87,11 +92,24 @@ def main() -> None:
         )
         server = make_server(0)
 
+    manifest_path = glb_path.parent / "chunks" / "manifest.json"
+    if manifest_path.exists():
+        import json
+
+        try:
+            chunks = len(json.loads(manifest_path.read_text(encoding="utf-8")).get("chunks", []))
+            chunk_info = f"{chunks} chunk GLBs (output/chunks/, streamed by LOD)"
+        except Exception:
+            chunk_info = "output/chunks/ (manifest unreadable; rebuild recommended)"
+    else:
+        chunk_info = "missing! rebuild with `python build_map.py`"
+
     host, port = server.server_address
     url = f"http://{host}:{port}/viewer/"
     print("=" * 66)
     print("Tudor Vianu interactive viewer")
     print(f"  Model:  {glb_path}")
+    print(f"  Chunks: {chunk_info}")
     print(f"  URL:    {url}")
     print("  Server: loopback only; press Ctrl+C to stop")
     print("=" * 66)

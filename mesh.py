@@ -358,6 +358,7 @@ class MeshBuilder:
         name: str,
         cfg,
         atlas_image=None,
+        textured: bool = True,
     ) -> trimesh.Trimesh | None:
         if not self.faces:
             return None
@@ -369,14 +370,25 @@ class MeshBuilder:
         faces = np.asarray(self.faces, dtype=np.int64)
         mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
         mesh.metadata["name"] = name
-        texture = atlas_image if atlas_image is not None else make_atlas_image()
-        material = trimesh.visual.material.PBRMaterial(
-            name=f"{name}Material",
-            baseColorTexture=texture,
-            metallicFactor=0.0,
-            roughnessFactor=0.9,
-            doubleSided=False,
-        )
+        if textured:
+            texture = atlas_image if atlas_image is not None else make_atlas_image()
+            material = trimesh.visual.material.PBRMaterial(
+                name=f"{name}Material",
+                baseColorTexture=texture,
+                metallicFactor=0.0,
+                roughnessFactor=0.9,
+                doubleSided=False,
+            )
+        else:
+            # Far-LOD chunks are plain vertex-coloured geometry: no atlas, so
+            # the files stay tiny and need no texture download.
+            material = trimesh.visual.material.PBRMaterial(
+                name=f"{name}Material",
+                baseColorFactor=[1.0, 1.0, 1.0, 1.0],
+                metallicFactor=0.0,
+                roughnessFactor=0.9,
+                doubleSided=False,
+            )
         visual = trimesh.visual.TextureVisuals(
             uv=np.asarray(self.uvs, dtype=np.float64), material=material
         )

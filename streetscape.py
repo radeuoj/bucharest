@@ -22,13 +22,13 @@ from __future__ import annotations
 import math
 import random
 
-from shapely import union_all
+from shapely import clip_by_rect, union_all
 from shapely.geometry import LineString, Point
 from shapely.ops import nearest_points
 from shapely.strtree import STRtree
 
 from config import Config
-from details import _scale, add_tree_at, add_trees
+from details import _scale, add_tree_at, add_tree_lod, add_trees
 from fetch import OSMData
 from mesh import MeshBuilder, iter_polygons, polygonal
 from roads import RoadNetwork
@@ -911,9 +911,366 @@ def add_fences(
     return stats
 
 
+# ---------------------------------------------------------------------------
+# Chunked LOD emitters: the same trees, fences and sidewalks, written into
+# per-cell builders for LOD 0/1/2 instead of one global mesh.
+# ---------------------------------------------------------------------------
+
+
+def _emit_tree(
+    chunks,
+    x: float,
+    y: float,
+    z: float,
+    trunk_h: float,
+    radius: float,
+    canopy_colour,
+    seed: int,
+    cfg: Config,
+) -> None:
+    for lod in (0, 1, 2):
+        builder = chunks.for_point("Trees", lod, x, y)
+        add_tree_lod(
+            builder,
+            x,
+            y,
+            ground_z=z,
+            trunk_height_m=trunk_h,
+            canopy_radius_m=radius,
+            canopy_colour=canopy_colour,
+            seed=seed,
+            lod=lod,
+            cfg=cfg,
+        )
+
+
+def _tree_params(rng: random.Random, cfg):
+    return rng.choice(cfg.tree_canopy_colors), rng.randrange(1 << 30)
+
+
+def add_all_trees_chunked(
+    chunks,
+    data: OSMData,
+    road_network: RoadNetwork,
+    buildings: list,
+    footpath_geom,
+    greenery_geom,
+    clip_box,
+    cfg: Config,
+    imagery=None,
+) -> dict[str, int]:
+    """Chunked counterpart of :func:`add_all_trees` (emits LOD 0, 1 and 2)."""
+    rng = random.Random(cfg.tree_seed + 101)
+    counts = {
+        "park": 0, "mapped": 0, "tree_row": 0,
+        "street": 0, "yard": 0, "detected": 0,
+    }
+    sidewalk_surface = road_network.sidewalk_surface
+    road_surface = road_network.road_surface
+    building_union = None
+    if buildings:
+        building_union = union_all([b.geometry for b in buildings])
+    building_union_buffered = None
+    if buildings:
+        building_union_buffered = union_all(
+            [b.geometry.buffer(0.6) for b in buildings]
+        )
+
+    def emit_standard(x, y, z, scale):
+        trunk = rng.uniform(*cfg.tree_trunk_height_m) * scale
+        radius = rng.uniform(*cfg.tree_canopy_radius_m) * scale
+        colour, seed = _tree_params(rng, cfg)
+        _emit_tree(chunks, x, y, z, trunk, radius, colour, seed, cfg)
+
+    # 1. OSM-mapped tree nodes (authoritative positions).
+    for tree in data.mapped_trees:
+        point = Point(tree.x, tree.y)
+        z = _ground_z_at(point, sidewalk_surface, greenery_geom, cfg)
+        emit_standard(tree.x, tree.y, z, rng.uniform(0.95, 1.2))
+        counts["mapped"] += 1
+    # 2. OSM tree rows: evenly spaced trees, clear of roads and buildings.
+    road_buffer = road_surface.buffer(0.2) if road_surface is not None else None
+    for row in data.tree_rows:
+        for line in _line_parts(row.geometry):
+            length = line.length
+            if length < 1.0:
+                continue
+            spacing = max(4.0, cfg.tree_spacing_m * 0.8)
+            count = max(1, int(length / spacing))
+            for index in range(count):
+                s = (index + 0.5) * length / count
+                p = line.interpolate(s)
+                point = Point(p.x, p.y)
+                if road_buffer is not None and road_buffer.contains(point):
+                    continue
+                if building_union is not None and building_union.distance(point) < 1.2:
+                    continue
+                z = _ground_z_at(point, sidewalk_surface, greenery_geom, cfg)
+                emit_standard(p.x, p.y, z, rng.uniform(0.95, 1.2))
+                counts["tree_row"] += 1
+
+    # 3. Imagery-detected crowns replace the procedural scatter.
+    if imagery is not None and imagery.trees:
+        for tree in imagery.trees:
+            point = Point(tree.east, tree.north)
+            z = _ground_z_at(point, sidewalk_surface, greenery_geom, cfg)
+            radius = max(1.2, min(5.0, tree.crown_radius_m))
+            trunk = max(1.6, min(5.6, 0.9 + 0.9 * radius))
+            trunk *= rng.uniform(0.92, 1.08)
+            radius *= rng.uniform(0.95, 1.05)
+            colour, seed = _tree_params(rng, cfg)
+            _emit_tree(chunks, tree.east, tree.north, z, trunk, radius, colour, seed, cfg)
+        counts["detected"] = len(imagery.trees)
+        return counts
+
+    # 4. Fallback: park scatter, street trees and schoolyard trees.
+    if greenery_geom is not None:
+        avoid_parts = []
+        for geom in (road_surface, sidewalk_surface, footpath_geom):
+            if geom is not None:
+                avoid_parts.append(geom)
+        if building_union_buffered is not None:
+            avoid_parts.append(building_union_buffered)
+        avoid_geom = polygonal(union_all(avoid_parts)) if avoid_parts else None
+        counts["park"] = add_trees(None, greenery_geom, avoid_geom, cfg, emit=emit_standard)
+
+    sidewalk_ok = sidewalk_surface.buffer(0.05) if sidewalk_surface is not None else None
+    if sidewalk_ok is not None:
+        crossings = [Point(c.x, c.y) for c in data.crossings]
+        street_points = _street_tree_points(
+            data, road_network, building_union, footpath_geom, sidewalk_ok,
+            crossings, cfg, rng,
+        )
+        for x, y, z in street_points:
+            trunk = rng.uniform(*cfg.street_tree_trunk_height_m)
+            radius = rng.uniform(*cfg.street_tree_canopy_radius_m)
+            colour, seed = _tree_params(rng, cfg)
+            _emit_tree(chunks, x, y, z, trunk, radius, colour, seed, cfg)
+        counts["street"] = len(street_points)
+
+    if data.school_grounds is not None:
+        cutters = []
+        if buildings:
+            cutters.extend(
+                b.geometry.buffer(cfg.yard_tree_building_clearance_m) for b in buildings
+            )
+        if footpath_geom is not None:
+            cutters.append(footpath_geom.buffer(1.3))
+        if road_surface is not None:
+            cutters.append(road_surface.buffer(2.0))
+        if sidewalk_surface is not None:
+            cutters.append(sidewalk_surface.buffer(1.5))
+        if greenery_geom is not None:
+            cutters.append(greenery_geom.buffer(0.5))
+        cutters.append(
+            data.school_grounds.boundary.buffer(cfg.yard_tree_edge_margin_m + 0.2)
+        )
+        yard_points = _yard_tree_points(data.school_grounds, cutters, cfg, rng)
+        for x, y, z, scale in yard_points:
+            emit_standard(x, y, z, scale)
+        counts["yard"] = len(yard_points)
+
+    return counts
+
+
+def _add_simple_fence(
+    builder: MeshBuilder,
+    line: LineString,
+    base_z: float,
+    height: float,
+    panel_depth: float,
+    colour,
+    plinth_h: float = 0.0,
+    plinth_depth: float = 0.0,
+    plinth_colour=None,
+) -> None:
+    """Far-LOD fence: plain panel boxes (plus optional plinth), no posts."""
+    for a, b in zip(line.coords[:-1], line.coords[1:]):
+        if math.hypot(b[0] - a[0], b[1] - a[1]) < 0.04:
+            continue
+        if plinth_h > 0.0:
+            base_colour = plinth_colour if plinth_colour is not None else colour
+            _segment_box(
+                builder, a, b, base_z, plinth_h, plinth_depth, base_colour,
+                "stone", top_colour=_scale(base_colour, 1.12), extend=0.03,
+            )
+        _segment_box(
+            builder, a, b, base_z + plinth_h, height - plinth_h, panel_depth,
+            colour, "plain", top_colour=_scale(colour, 1.7), extend=0.02,
+        )
+
+
+def _fence_builders(chunks, line: LineString):
+    p = line.interpolate(0.5, normalized=True)
+    return (
+        chunks.for_point("Fences", 0, p.x, p.y),
+        chunks.for_point("Fences", 1, p.x, p.y),
+    )
+
+
+def add_fences_chunked(
+    chunks,
+    data: OSMData,
+    road_network: RoadNetwork,
+    buildings: list,
+    school_building,
+    footpath_geom,
+    greenery_geom,
+    clip_box,
+    cfg: Config,
+    imagery=None,
+) -> dict[str, float]:
+    """Chunked counterpart of :func:`add_fences` (emits LOD 0 and LOD 1)."""
+    stats = {
+        "mapped": 0, "mapped_m": 0.0,
+        "school_runs": 0, "school_m": 0.0,
+        "yard_iron": 0, "yard_hedge": 0, "yard_m": 0.0,
+        "detected_hedges": 0, "detected_hedge_m": 0.0,
+    }
+
+    # 1. OSM-mapped barriers.
+    for barrier in data.barriers:
+        parts = _line_parts(barrier.geometry)
+        if not parts:
+            continue
+        stats["mapped"] += 1
+        for part in parts:
+            stats["mapped_m"] += part.length
+            b0, b1 = _fence_builders(chunks, part)
+            if barrier.kind in {"hedge"}:
+                _add_hedge(b0, part, 0.0, cfg.hedge_height_m, 0.8, cfg.colors["hedge"])
+                _add_hedge(b1, part, 0.0, cfg.hedge_height_m, 0.8, cfg.colors["hedge"])
+            elif barrier.kind in {"wall", "retaining_wall"}:
+                _add_wall(b0, part, 0.0, 2.0, cfg)
+                _add_wall(b1, part, 0.0, 2.0, cfg)
+            else:
+                _add_iron_fence(
+                    b0, part, cfg, 0.0, cfg.fence_height_m,
+                    post_spacing=cfg.yard_fence_post_spacing_m,
+                )
+                _add_simple_fence(
+                    b1, part, 0.0, cfg.fence_height_m, 0.06, cfg.colors["fence_iron"]
+                )
+
+    # 2. School perimeter fence.
+    school_runs = _school_fence_runs(
+        data, road_network, buildings, school_building, footpath_geom, clip_box, cfg
+    )
+    for line in school_runs:
+        b0, b1 = _fence_builders(chunks, line)
+        _add_iron_fence(
+            b0, line, cfg, 0.0, cfg.school_fence_height_m,
+            plinth_h=cfg.school_fence_plinth_height_m,
+            plinth_depth=0.24,
+            pillars=True,
+            pillar_spacing=cfg.school_fence_pillar_spacing_m,
+        )
+        _add_simple_fence(
+            b1, line, 0.0, cfg.school_fence_height_m, 0.10,
+            cfg.colors["fence_iron"],
+            plinth_h=cfg.school_fence_plinth_height_m,
+            plinth_depth=0.24,
+            plinth_colour=cfg.colors["fence_plinth"],
+        )
+    stats["school_runs"] = len(school_runs)
+    stats["school_m"] = sum(line.length for line in school_runs)
+
+    # 3. Hedges detected in the imagery (real positions and shapes).
+    hedge_geoms = []
+    if imagery is not None and imagery.hedges:
+        for index, hedge in enumerate(imagery.hedges):
+            half = hedge.length_m / 2.0
+            dx = math.cos(hedge.angle_rad) * half
+            dy = math.sin(hedge.angle_rad) * half
+            line = LineString(
+                [
+                    (hedge.east - dx, hedge.north - dy),
+                    (hedge.east + dx, hedge.north + dy),
+                ]
+            )
+            width = max(0.45, min(1.6, hedge.width_m))
+            colour = cfg.colors["hedge"] if index % 3 else cfg.colors["hedge_alt"]
+            height = min(1.6, max(0.9, 0.75 + 0.35 * width))
+            for lod in (0, 1):
+                builder = chunks.for_point("Fences", lod, hedge.east, hedge.north)
+                _add_hedge(builder, line, 0.0, height, width, colour)
+            hedge_geoms.append(Point(hedge.east, hedge.north).buffer(max(half, 0.5)))
+            stats["detected_hedges"] += 1
+            stats["detected_hedge_m"] += hedge.length_m
+
+    # 4. Front-yard fences and hedges in front of set-back houses.
+    yard_runs = _yard_fence_runs(
+        data, road_network, buildings, footpath_geom, greenery_geom, cfg
+    )
+    for line, kind, factor in yard_runs:
+        if kind == "hedge":
+            if imagery is not None and imagery.hedges:
+                continue
+            colour = _scale(
+                cfg.colors["hedge"] if factor < 1.0 else cfg.colors["hedge_alt"], factor
+            )
+            height = cfg.hedge_height_m * (0.92 + 0.12 * (factor - 0.88) / 0.2)
+            mid = line.interpolate(0.5, normalized=True)
+            for lod in (0, 1):
+                builder = chunks.for_point("Fences", lod, mid.x, mid.y)
+                _add_hedge(builder, line, 0.0, height, cfg.hedge_width_m, colour)
+            stats["yard_hedge"] += 1
+        else:
+            if hedge_geoms and any(geom.distance(line) < 1.2 for geom in hedge_geoms):
+                continue
+            colour = _scale(cfg.colors["fence_iron"], factor)
+            post_colour = _scale(cfg.colors["fence_iron_light"], factor)
+            b0, b1 = _fence_builders(chunks, line)
+            _add_iron_fence(
+                b0, line, cfg, 0.0, cfg.yard_fence_height_m,
+                colour=colour, post_colour=post_colour,
+            )
+            _add_simple_fence(b1, line, 0.0, cfg.yard_fence_height_m, 0.06, colour)
+            stats["yard_iron"] += 1
+        stats["yard_m"] += line.length
+    return stats
+
+
+def add_sidewalks_chunked(chunks, road_network: RoadNetwork, cfg: Config) -> dict[str, float]:
+    """Sidewalk strips per cell: LOD0 raised with kerbs, LOD1 flat paving."""
+    sidewalk = road_network.sidewalk_surface
+    result = {"area_m2": 0.0, "kerb_area_m2": 0.0}
+    if sidewalk is None:
+        return result
+    kerb = build_kerb_geometry(sidewalk, road_network.road_surface, cfg)
+    grid = chunks.grid
+    height = cfg.sidewalk_height_m
+    side_colour = _scale(cfg.colors["sidewalk"], 0.72)
+    for ix in range(grid.n):
+        for iy in range(grid.n):
+            x0, y0, x1, y1 = grid.bounds(ix, iy)
+            strip = polygonal(clip_by_rect(sidewalk, x0, y0, x1, y1))
+            if strip is None or strip.is_empty:
+                continue
+            b0 = chunks.for_cell("Sidewalks", 0, ix, iy)
+            b0.add_extruded_geometry(
+                strip, 0.0, height, cfg.colors["sidewalk"], "paving",
+                side_colour=side_colour, side_tile="paving",
+            )
+            if kerb is not None and not kerb.is_empty:
+                k = polygonal(clip_by_rect(kerb, x0, y0, x1, y1))
+                if k is not None and not k.is_empty:
+                    b0.add_flat_geometry(
+                        k, height + cfg.kerb_raise_m, cfg.colors["kerb"], "stone"
+                    )
+                    result["kerb_area_m2"] += float(k.area)
+            b1 = chunks.for_cell("Sidewalks", 1, ix, iy)
+            b1.add_flat_geometry(strip, height, cfg.colors["sidewalk"], "paving")
+            result["area_m2"] += float(strip.area)
+    return result
+
+
 __all__ = [
     "add_all_trees",
+    "add_all_trees_chunked",
     "add_fences",
+    "add_fences_chunked",
     "add_kerbs",
+    "add_sidewalks_chunked",
     "build_kerb_geometry",
 ]

@@ -1,4 +1,7 @@
-"""Render quick top-down and angled previews from the exported GLB.
+"""Render quick top-down and angled previews from the exported base GLB.
+
+The chunked LOD world (buildings, trees, fences, sidewalks) lives in separate
+chunk files and is not merged here, so previews show the base layers only.
 
 The previews are deliberately simple rasterised imitations of the GLB: each
 triangle is coloured by sampling the embedded procedural atlas at the face's

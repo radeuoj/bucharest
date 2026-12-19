@@ -1328,9 +1328,10 @@ def _add_loft_roof(
     roof_colour,
     tile: str,
     cfg: Config,
+    steps: int | None = None,
 ) -> None:
     polygons = list(iter_polygons(building.geometry))
-    steps = max(2, int(cfg.roof_loft_steps))
+    steps = max(2, int(cfg.roof_loft_steps if steps is None else steps))
     eave = roof.eave_height
     height = roof.roof_height
     top_z = eave + height
@@ -1742,7 +1743,23 @@ def _add_dormers(
             )
 
 
-def add_building(builder: MeshBuilder, building: Building, cfg: Config) -> None:
+def add_building(
+    builder: MeshBuilder, building: Building, cfg: Config, lod: int = 0
+) -> None:
+    """Add a building to ``builder`` at detail level ``lod``.
+
+    * 0 - full facade/roof grammar (near chunks);
+    * 1 - plain textured walls (plinth, wall field, cornice) and the same
+      roof forms without dormers/skylights/chimneys/balconies (mid chunks);
+    * 2 - untextured footprint block: wall-coloured extrusion + roof-coloured
+      flat cap (far / airplane chunks).
+    """
+    if lod == 2:
+        _add_building_far(builder, building, cfg)
+        return
+    if lod == 1:
+        _add_building_mid(builder, building, cfg)
+        return
     style = building.style
     roof = building.roof
     wall_h = building.wall_height_m
@@ -1896,6 +1913,68 @@ def add_building(builder: MeshBuilder, building: Building, cfg: Config) -> None:
     _add_dormers(builder, building, roof, roof_colour, roof_tile, rng)
     _add_skylights(builder, building, roof, rng, cfg)
     _add_chimney(builder, building, rng, cfg)
+
+
+def _mid_roof_tile(style) -> str:
+    tile = style.roof_material
+    return tile if tile in ("roof_tile", "roof_shingle") else "roof_tile"
+
+
+def _add_building_mid(builder: MeshBuilder, building: Building, cfg: Config) -> None:
+    """Mid LOD: textured wall planes (plinth, field, cornice) + textured roof."""
+    style = building.style
+    roof = building.roof
+    wall_h = building.wall_height_m
+    wall_tile = _wall_tile(style)
+    trim_tile = _trim_tile(style)
+    pitched = roof.kind != "flat"
+    records, _ = _edge_records(building)
+    base_h = min(cfg.wall_plinth_height_m, wall_h * 0.24)
+    cornice_h = _cornice_height(wall_h, style, cfg, pitched)
+    wall_top = wall_h - cornice_h
+
+    for record in records:
+        if base_h > 0.05:
+            _wall_quad(
+                builder, record, 0.0, base_h, 0.0,
+                _scale(style.wall, 0.72), wall_tile,
+            )
+        if wall_top > base_h + 0.02:
+            _wall_quad(
+                builder, record, base_h, wall_top, 0.0, style.wall, wall_tile
+            )
+        elif not base_h > 0.05:
+            _wall_quad(builder, record, 0.0, wall_h, 0.0, style.wall, wall_tile)
+        if cornice_h > 0.04:
+            _wall_quad(
+                builder, record, wall_top, wall_h, 0.0, style.trim, trim_tile
+            )
+
+    if roof.kind == "flat":
+        deck_z = max(wall_h, roof.eave_height) + 0.05
+        for polygon in iter_polygons(building.geometry):
+            builder.add_flat_geometry(polygon, deck_z, style.roof, "roof_flat")
+        return
+    roof_tile = _mid_roof_tile(style)
+    if roof.kind == "gabled":
+        _add_exact_gable(builder, building, roof, style.roof, roof_tile)
+    elif roof.kind == "hipped":
+        _add_exact_hip(builder, building, roof, style.roof, roof_tile)
+    else:
+        _add_loft_roof(
+            builder, building, roof, style.roof, roof_tile, cfg, steps=2
+        )
+
+
+def _add_building_far(builder: MeshBuilder, building: Building, cfg: Config) -> None:
+    """Far LOD: untextured coloured block (walls) + flat roof-coloured cap."""
+    style = building.style
+    roof = building.roof
+    eave = max(2.5, float(min(roof.eave_height, building.wall_height_m)))
+    builder.add_extruded_geometry(
+        building.geometry, 0.0, eave, style.wall, "plain", include_top=False
+    )
+    builder.add_flat_geometry(building.geometry, eave + 0.05, style.roof, "plain")
 
 
 # ---------------------------------------------------------------------------
@@ -2228,12 +2307,141 @@ def add_tree_at(
         )
 
 
-def add_trees(
+def add_tree_lod(
     builder: MeshBuilder,
+    x: float,
+    y: float,
+    *,
+    ground_z: float,
+    trunk_height_m: float,
+    canopy_radius_m: float,
+    canopy_colour,
+    seed: int,
+    lod: int,
+    cfg: Config,
+) -> None:
+    """Draw one tree at detail level ``lod`` from the same per-tree parameters.
+
+    * 0 - full 5-sided trunk + faceted icosahedron canopy (30 tris);
+    * 1 - 3-sided stub trunk + octahedron canopy blob, untextured (14 tris);
+    * 2 - octahedron canopy blob only, untextured (8 tris).
+
+    All random variation comes from ``seed`` so every LOD shows the same tree
+    at the same place with the same colour.
+    """
+    rng = random.Random(int(seed) & 0x7FFFFFFF)
+    radius = float(canopy_radius_m)
+    trunk_h = float(trunk_height_m)
+    rotation = rng.uniform(0.0, 2.0 * math.pi)
+    squash = rng.uniform(0.82, 0.98)
+    centre_z = ground_z + trunk_h + radius * 0.42
+    cos_r, sin_r = math.cos(rotation), math.sin(rotation)
+
+    def draw_trunk(sides: int, r_bottom: float, r_top: float, tile: str) -> None:
+        angle0 = rng.uniform(0.0, 2.0 * math.pi)
+        trunk_colour = cfg.tree_trunk_color
+        for side in range(sides):
+            a0 = angle0 + 2.0 * math.pi * side / sides
+            a1 = angle0 + 2.0 * math.pi * (side + 1) / sides
+            b0 = (x + r_bottom * math.cos(a0), y + r_bottom * math.sin(a0), ground_z)
+            b1 = (x + r_bottom * math.cos(a1), y + r_bottom * math.sin(a1), ground_z)
+            t1 = (x + r_top * math.cos(a1), y + r_top * math.sin(a1), ground_z + trunk_h)
+            t0 = (x + r_top * math.cos(a0), y + r_top * math.sin(a0), ground_z + trunk_h)
+            builder.add_quad(
+                b0, b1, t1, t0,
+                _scale(trunk_colour, rng.uniform(0.85, 1.08)), tile,
+            )
+
+    if lod <= 0:
+        draw_trunk(5, rng.uniform(0.24, 0.34), rng.uniform(0.15, 0.21), "wood")
+
+        def transform(vertex: tuple[float, float, float]) -> tuple[float, float, float]:
+            vx, vy, vz = vertex
+            rx = radius * (1.0 + 0.08 * math.sin(3.0 * rotation))
+            rz = radius * squash
+            wx = vx * rx
+            wy = vy * rx
+            wz = vz * rz
+            return (
+                x + wx * cos_r - wy * sin_r,
+                y + wx * sin_r + wy * cos_r,
+                centre_z + wz,
+            )
+
+        for face in _ICO_FACE_LIST:
+            a, b, c = transform(face[0]), transform(face[1]), transform(face[2])
+            ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+            vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            outward_x = (a[0] + b[0] + c[0]) / 3.0 - x
+            outward_y = (a[1] + b[1] + c[1]) / 3.0 - y
+            outward_z = (a[2] + b[2] + c[2]) / 3.0 - centre_z
+            if nx * outward_x + ny * outward_y + nz * outward_z < 0.0:
+                b, c = c, b
+            builder.add_tri(
+                a, b, c, _scale(canopy_colour, rng.uniform(0.82, 1.10)), "plain"
+            )
+        return
+
+    blob_radius = radius
+    if lod == 1:
+        draw_trunk(3, 0.25, 0.16, "plain")
+    else:
+        # Far blob: no trunk, lowered slightly so it still sits on a stub.
+        blob_radius = radius * 1.04
+        centre_z = ground_z + 0.25 * trunk_h + 0.82 * blob_radius
+
+    def point(lx: float, ly: float, lz: float) -> tuple[float, float, float]:
+        wx = lx * blob_radius
+        wy = ly * blob_radius
+        wz = lz * blob_radius * squash
+        return (
+            x + wx * cos_r - wy * sin_r,
+            y + wx * sin_r + wy * cos_r,
+            centre_z + wz,
+        )
+
+    top = point(0.0, 0.0, 0.95)
+    bottom = point(0.0, 0.0, -0.80)
+    ring = [
+        point(0.92, 0.0, 0.0),
+        point(0.0, 0.92, 0.0),
+        point(-0.92, 0.0, 0.0),
+        point(0.0, -0.92, 0.0),
+    ]
+    faces = [
+        (ring[0], ring[1], top), (ring[1], ring[2], top),
+        (ring[2], ring[3], top), (ring[3], ring[0], top),
+        (ring[1], ring[0], bottom), (ring[2], ring[1], bottom),
+        (ring[3], ring[2], bottom), (ring[0], ring[3], bottom),
+    ]
+    for a, b, c in faces:
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        outward_x = (a[0] + b[0] + c[0]) / 3.0 - x
+        outward_y = (a[1] + b[1] + c[1]) / 3.0 - y
+        outward_z = (a[2] + b[2] + c[2]) / 3.0 - centre_z
+        if nx * outward_x + ny * outward_y + nz * outward_z < 0.0:
+            b, c = c, b
+        builder.add_tri(
+            a, b, c, _scale(canopy_colour, rng.uniform(0.84, 1.08)), "plain"
+        )
+
+
+def add_trees(
+    builder: MeshBuilder | None,
     greenery_geom,
     avoid_geom,
     cfg: Config,
+    emit=None,
 ) -> int:
+    """Scatter park trees in mapped greenery.
+
+    With ``emit`` the placed trees are reported via ``emit(x, y, ground_z,
+    scale)`` instead of being drawn into ``builder`` (used by the chunked LOD
+    pipeline, which draws each tree at several detail levels).
+    """
     rng = random.Random(cfg.tree_seed)
     candidates: list[Point] = []
     spacing = cfg.tree_spacing_m
@@ -2264,7 +2472,10 @@ def add_trees(
         if any((point.x - other.x) ** 2 + (point.y - other.y) ** 2 < min_distance_sq for other in placed):
             continue
         placed.append(point)
-        add_tree_at(builder, point.x, point.y, rng, cfg)
+        if emit is not None:
+            emit(point.x, point.y, cfg.green_surface_offset_m, 1.0)
+        else:
+            add_tree_at(builder, point.x, point.y, rng, cfg)
     return len(placed)
 
 
@@ -2273,6 +2484,7 @@ __all__ = [
     "add_footpaths",
     "add_road_markings",
     "add_tree_at",
+    "add_tree_lod",
     "add_trees",
     "build_footpath_geometry",
     "draw_footpath_geometries",

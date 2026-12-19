@@ -10,7 +10,16 @@ window and balcony types), tiled roofs with dormers and skylights, rooftop
 clutter, painted road markings, raised footpaths with kerbs, fences/hedges
 and trees placed on their real crowns. The generated map asset is static — no
 traffic, no pedestrians, no gameplay and no AI — but an optional local browser
-viewer is included so you can explore the GLB interactively.
+viewer is included so you can explore it interactively.
+
+The map is organised as a **chunked LOD world** for GTA-style use: the cheap
+always-visible layers (ground, roads, greenery, water, markings, footpaths,
+school marker) live in one small base GLB, while buildings, trees, fences and
+sidewalks are split into 125 m grid cells and exported as separate GLB files at
+2–3 detail levels under `output/chunks/`. The viewer streams high detail only
+around the camera and keeps a cheap far LOD for the rest of the map, so the
+whole 2 km map stays visible from a plane without drawing millions of
+triangles.
 
 ## Quick start
 
@@ -33,13 +42,17 @@ That single command:
    builds roads, sidewalks (with kerbs), buildings (with facade/roof detail),
    footpaths, road markings, water, green areas, trees, fences/hedges and the
    school marker;
-5. writes `output/bucharest_tudor_vianu.glb`;
-6. reloads the GLB to sanity-check nodes, textures and vertex colours.
+5. writes the **base GLB** `output/bucharest_tudor_vianu.glb` (flat layers +
+   school marker) and the **chunked LOD world** `output/chunks/` (buildings,
+   trees, fences and sidewalks per 125 m cell and LOD, plus `manifest.json`);
+6. reloads the base GLB to sanity-check nodes, textures and vertex colours.
 
-The build stops there — the GLB is the deliverable. Preview PNGs are **not**
-rendered by default because they are the slowest stage on a large map. Render
-them only when you want them, either with `--previews` or from the finished
-GLB with `python preview.py`.
+The build stops there — the GLB + chunks are the deliverable. Preview PNGs are
+**not** rendered by default because they are the slowest stage on a large map.
+Render them only when you want them, either with `--previews` or with
+`python preview.py`. Previews are rendered from the base GLB only, so they show
+the flat layers (ground, roads, greenery, footpaths, water, marker) without the
+chunked buildings/trees.
 
 Optional flags:
 
@@ -57,15 +70,19 @@ python view_model.py                     # open the interactive 3D viewer in a b
 `scipy` is used for the imagery classification (distance transforms and
 morphology); it is listed in `requirements.txt`.
 
-**Time and size at the 2 km default:** the cached build takes about **2½ min**
-on an idle development machine (imagery detection ≈ 47 s, geometry ≈ 1 min,
-GLB export + reload ≈ 35 s). The optional `--previews` pass adds ≈ 50 s on an
-idle machine and up to ≈ 2 min under load. The first build of a new area adds
-the tile download (1,334 tiles, ≈ 25 s with 6 parallel requests). Repeated
-cached builds are byte-identical (GLB SHA-256 `367B8530…6E05FB`). The GLB is
-**413 MiB** (5.15 million triangles, of which 4.29 M are building
-facades/roofs); the tile cache is ≈ 57 MiB and the QA overlay ≈ 29 MiB. The
-original 400 m map (`--radius 200`) builds in a few seconds at ≈ 14 MiB.
+**Time and size at the 2 km default (chunked LOD world):** the cached build
+takes about **2 min** on the development machine (imagery detection ≈ 36 s,
+geometry ≈ 35 s, chunk + base GLB export ≈ 40 s; measured 1 min 51 s). The
+first build of a new area adds the tile download (1,334 tiles, ≈ 25 s with 6
+parallel requests). Output: base GLB **5.7 MiB** (68,533 triangles, 7 nodes;
+SHA-256 `900C18C4…4657C6`) plus **2,517 chunk GLBs in 494 MiB**
+(`output/chunks/`, manifest SHA-256 `DC77AA99…3B00EF`). The viewer loads the
+base GLB + manifest + 1,007 far-LOD chunks in about **2 s** locally, and draws
+≈ **338k triangles** from the air (vs 5.15 M for the old monolithic model).
+The optional `--previews` pass adds ≈ 50 s on an idle machine. The tile cache
+is ≈ 57 MiB and the QA overlay ≈ 29 MiB. The original 400 m map
+(`--radius 200`) builds in a few seconds. The old monolithic single-GLB build
+(`367B8530…6E05FB`, 413 MiB) is replaced by this output.
 
 ## Interactive viewer
 
@@ -85,16 +102,30 @@ terminal to stop it.
   `python view_model.py --no-browser` prints the URL without opening a browser.
 - **Camera:** drag to orbit, scroll to zoom, right-drag to pan. Buttons (or
   keys `1`, `2`, `3`) fly to **Overview**, **Top** (north up) and **School**.
-- **Layers:** show or hide each GLB node — Buildings, Trees, Fences & hedges,
+- **Layers:** show or hide each layer — Buildings, Trees, Fences & hedges,
   Greenery, Water, Ground, Roads, Road markings, Footpaths, Sidewalks (with
-  kerbs) and School marker. Sun shadows,
-  the ground grid, a live north compass and the triangle count are included.
+  kerbs) and School marker. Hiding a chunked layer (Buildings, Trees, Fences,
+  Sidewalks) also cancels its pending chunk loads and stops its triangles from
+  being drawn. Sun shadows (a static shadow map, refreshed only when a
+  casting layer/LOD changes), the ground grid, a live north compass and the
+  **triangles drawn** counter are included.
+- **Chunked LOD streaming:** the viewer loads `output/bucharest_tudor_vianu.glb`
+  (base layers) and `output/chunks/manifest.json`, then shows every chunk at
+  its far LOD first (whole map visible from a plane). As you zoom or fly in,
+  chunks within `160 m` of the camera switch to LOD0, chunks within `520 m` to
+  LOD1, and farther chunks stay at the far LOD. Upgrades arrive in the
+  background while the lower LOD stays on screen (no holes), and old LODs are
+  disposed once replaced. Hysteresis (0.85× / 1.15× of the thresholds) prevents
+  flicker at the boundaries. The stats line reports the triangles actually
+  selected for the current view: ≈ **338k** from the air / overview and
+  ≈ **450k** at the School view, versus 5.15 M for the full-detail model.
 - **Inspect:** click any visible surface to see its category, local
   east/north position and height in metres.
-- The viewer fetches `../output/bucharest_tudor_vianu.glb`, so the project
-  folder must keep that layout. Opening `viewer/index.html` directly from
-  disk shows the same start-up instructions instead of a blank page, because
-  browsers block `file://` pages from fetching a local GLB.
+- The viewer fetches `../output/bucharest_tudor_vianu.glb` and
+  `../output/chunks/` (manifest + chunk GLBs), so the project folder must keep
+  that layout and both must be built. Opening `viewer/index.html` directly
+  from disk shows the same start-up instructions instead of a blank page,
+  because browsers block `file://` pages from fetching local files.
 - Three.js r170 is vendored under `viewer/vendor/` (MIT licence in
   `viewer/vendor/LICENSE-three.txt`), so the viewer needs no internet
   connection and no CDN.
@@ -103,8 +134,13 @@ terminal to stop it.
 
 | File | Description |
 | --- | --- |
-| `output/bucharest_tudor_vianu.glb` | One GLB, metres, **Y up**, separate named category nodes |
-| `output/preview_topdown.png` | Optional top-down preview (north up); only written by `--previews` or `python preview.py` |
+| `output/bucharest_tudor_vianu.glb` | Base world GLB: metres, **Y up**, the always-visible flat layers + school marker |
+| `output/chunks/manifest.json` | Chunk index: grid, LOD distances, layers and per-chunk file/triangle count/bounds |
+| `output/chunks/buildings/c{ix}_{iy}_L{0,1,2}.glb` | Per-cell building chunks (247 cells × 3 LODs) |
+| `output/chunks/trees/c{ix}_{iy}_L{0,1,2}.glb` | Per-cell tree chunks (256 cells × 3 LODs) |
+| `output/chunks/fences/c{ix}_{iy}_L{0,1}.glb` | Per-cell fence/hedge chunks (250 cells × 2 LODs) |
+| `output/chunks/sidewalks/c{ix}_{iy}_L{0,1}.glb` | Per-cell sidewalk chunks (254 cells × 2 LODs) |
+| `output/preview_topdown.png` | Optional top-down preview (north up) of the base layers; only written by `--previews` or `python preview.py` |
 | `output/preview_angled.png` | Optional angled preview with soft shading and exaggerated vertical scale; only written by `--previews` or `python preview.py` |
 | `data/geocode.json` | Cached Nominatim response |
 | `data/osm.json` | Cached Overpass extract |
@@ -115,8 +151,10 @@ terminal to stop it.
 | `viewer/index.html` | Browser viewer UI (open through `view_model.py`) |
 | `viewer/vendor/` | Vendored Three.js r170 modules and MIT licence |
 
-GLB nodes in the current 2 km × 2 km area, in draw order (triangle counts
-from the exported GLB):
+### Base GLB nodes (`output/bucharest_tudor_vianu.glb`, 5.7 MiB, 68,533 tris)
+
+The base GLB holds the cheap layers that are always visible (from the ground
+and from a plane), in draw order:
 
 - `Ground` — flat 2,000 m × 2,000 m ground at the local datum; 8 × 8 slightly
   varied procedural `ground` cells so it does not read as one flat slab
@@ -125,35 +163,76 @@ from the exported GLB):
   (333,004 m² OSM + 107,805 m² imagery = 429,005 m² after merging overlaps;
   28,973 tris, flat 1 cm above ground)
 - `Water` — 3 OSM `natural=water` polygons (877 m²: a pond and two small
-  water polygons, 59 tris, 2 cm above ground)
+  water polygons, 59 tris, 2 cm above ground). Only added when water polygons
+  exist in the bbox; the 400 m map has none and omits it.
 - `Roads` — union of 963 road segments with real widths, 97.13 km and
   568,388 m² of carriageway (16,634 tris, 3 cm above ground)
 - `RoadMarkings` — 3,000 lane dashes and 1,756 zebra-crossing stripes painted
   at 358/358 OSM crossing nodes just above the road surface (9,512 tris)
 - `Footpaths` — 225 footways/paths + 20 cycleways from OSM (245 ways total),
   raised 5 cm with curbs (12,843 tris)
-- `Sidewalks` — separate 0.15 m-high sidewalk strips with curbs (237,703 m²),
-  plus a 0.22 m kerb-stone band along the carriageway edge (35,591 m²;
-  109,262 tris)
-- `Buildings` — 3,797 extruded footprints with facades, roofs, chimneys,
-  balconies, parapets and rooftop boxes (4,292,578 tris)
-- `Trees` — 17,514 low-poly trees: 17,323 at crowns detected in the satellite
-  imagery (trunk height and crown radius derived from each crown), 52
-  OSM-mapped tree nodes and 139 trees interpolated along the 5 mapped tree
-  rows (525,420 tris)
-- `Fences` — 28 OSM-mapped barriers (6,011 m: 12 fences, 12 walls, 2 hedges,
-  1 retaining wall, 1 guard rail), the inferred school perimeter fence
-  (348 m: stone plinth, iron panel, stone pillars, gate openings), 782 hedges
-  detected in the imagery (2,799 m) and 2,101 procedural front-yard iron
-  fences (20,317 m) in front of set-back houses without a detected hedge
-  (157,050 tris)
 - `SchoolMarker` — tall red pin/beacon on the main school building (flat PBR
   colour, not textured; 384 tris)
 
-Total: **5,152,843 triangles**, 413 MiB GLB, scene extents
-2,001.8 × 73.4 × 2,001.8 m (the few extra metres are boundary-clipped roofs
-and balconies). `Water` is only added as a node when water polygons exist in
-the bbox; the 400 m map has none and omits it.
+Base scene extents: 2,000.0 × 30.2 × 2,000.0 m. Six of the seven nodes are
+textured (atlas + UV + `COLOR_0`); `SchoolMarker` is flat PBR colour.
+
+### Chunk layers (`output/chunks/`, 2,517 GLBs, 494 MiB)
+
+The heavy layers are split into four layers × 125 m grid cells × LODs
+(individual mode per (layer, cell, LOD) in `manifest.json`):
+
+| Layer | Cells | LOD0 (near, < 160 m) | LOD1 (mid, < 520 m) | LOD2 (far / airplane) |
+| --- | --- | --- | --- | --- |
+| `Buildings` | 247 | 4,292,578 tris — full facade/roof grammar, 351.5 MiB | 174,623 tris — plain textured walls + textured roof, 16.6 MiB | 65,214 tris — untextured coloured block (wall colour + roof-colour cap), 5.5 MiB |
+| `Trees` | 256 | 525,420 tris — 17,514 full low-poly trees (30 tris each), 44.8 MiB | 245,196 tris — stub trunk + octahedron canopy (14 tris each), untextured, 20.0 MiB | 140,112 tris — octahedron blob only (8 tris each), 11.6 MiB |
+| `Fences` | 250 | 157,050 tris — posts, pickets, pillars, hedge boxes, 20.3 MiB | 36,040 tris — plain panels + hedge/barrier boxes, untextured, 3.2 MiB | — (not generated) |
+| `Sidewalks` | 254 | 127,902 tris — raised strips with kerbs, 18.1 MiB | 27,855 tris — flat paving strips, untextured, 2.5 MiB | — (not generated) |
+
+All LODs together contain 5.86 M triangles. The heavy layers are the same
+content as before: 3,797 buildings; 17,514 trees (17,323 imagery-detected
+crowns, 52 OSM nodes, 139 along 5 OSM tree rows); 28 OSM barriers (6,011 m),
+the school perimeter fence (348 m, 5 runs), 782 imagery hedges (2,799 m) and
+2,101 front-yard iron fences (20,317 m); sidewalks cover 237,703 m² with
+35,591 m² of kerb band. LOD1 fences/sidewalks and all LOD2 chunks are
+untextured (vertex colours only), which keeps the ~1,000 initial far-chunk
+files tiny and fast to load; LOD0 chunks embed the full JPEG atlas (≈ 50 KiB)
+and buildings/trees LOD1 embed a 256 px JPEG atlas (≈ 13 KiB).
+
+### Chunked LOD world
+
+- **Grid:** 125 m cells (`config.chunk_size_m`), 16 × 16 = 256 on the 2 km
+  map, 4 × 4 on the 400 m map; file names `c{ix:02d}_{iy:02d}_L{lod}.glb` with
+  `ix` increasing east and `iy` increasing north from `-radius`.
+- **Assignment:** a whole building/tree/fence run goes to the cell containing
+  its anchor point (building representative point, tree position, fence run
+  midpoint); sidewalks are clipped to each cell. Manifest `bounds` are the
+  actual mesh AABBs (some objects cross a cell edge slightly), used for the
+  camera-distance tests. Empty cells produce no file.
+- **LOD selection (viewer):** distance from the camera to the chunk AABB;
+  `< 160 m` → LOD0, `< 520 m` → LOD1, otherwise the layer's far LOD
+  (`chunk_lod_near_m` / `chunk_lod_mid_m` in `config.py`, written into the
+  manifest). Hysteresis: upgrades only below 0.85× the threshold, downgrades
+  only above 1.15×, so chunks do not flicker at the boundary.
+- **Streaming (viewer):** loads the base GLB and manifest, then requests all
+  1,007 far-LOD chunks (priority: nearest first, 8 concurrent requests, HTTP/1.1
+  keep-alive via `view_model.py`); the loader closes when they are all in
+  (~2 s locally). As the camera moves, chunks needing a different LOD are
+  queued; the current LOD stays visible until the new file has loaded (no
+  holes), then the old mesh, geometry, material and texture are disposed.
+  Stale coarser loads are discarded if a closer LOD is already pending.
+  Hidden layers are skipped and their pending loads cancelled.
+- **Shadows:** only LOD0/LOD1 chunk meshes of Buildings, Trees and Sidewalks
+  cast into the static shadow map; it is refreshed only when a casting chunk
+  swaps LOD (not on camera rotation) or a casting layer is toggled.
+- **Drawn triangles:** with the current camera, the stats line shows
+  337.8k triangles from the overview (base 68.5k + far LODs), 448.3k at the
+  School preset and 308.2k with Buildings hidden — versus 5.15 M before.
+- **Determinism:** chunk builders are seeded and exported in sorted order;
+  `output/chunks/` is wiped on every build so stale cells from a larger radius
+  never remain.
+- The optional previews (`--previews` / `python preview.py`) render the base
+  GLB only, so they show the flat layers without chunked buildings/trees.
 
 ### Coordinates
 
@@ -291,8 +370,9 @@ vertex colours:
   same local east/north metres as the OSM layers (9,524 × 9,524 px for the
   2 km area; 1,905 × 1,905 px for 400 m), using an affine transform derived
   from the existing projection. A vector overlay check confirms OSM
-  buildings/roads sit on the imagery. Detection takes ≈ 47 s on the 9,524²
-  grid (fully cached tiles, 0.21 m resolution).
+  buildings/roads sit on the imagery. Detection takes ≈ 36–47 s on the
+  9,524² grid (fully cached tiles, 0.21 m resolution, depending on machine
+  load).
 - **Caching note:** cached tiles are re-encoded JPEGs (quality 90), so the
   very first build that downloads a tile and a later build reading it from
   the cache can differ by a handful of borderline pixels (current run:
@@ -366,6 +446,13 @@ vertex colours:
   drawn from OSM / the imagery pass (see *Imagery* above). OSM here maps 52
   tree nodes, 5 tree rows and 28 barrier ways (12 fences, 12 walls, 2 hedges,
   1 retaining wall, 1 guard rail) in the 2 km bbox.
+- **Chunked export:** buildings, trees, fences and sidewalks are routed into
+  125 m grid cells while they are generated (`chunks.py::ChunkBuilders`), at
+  LOD0/1/2 (buildings, trees) or LOD0/1 (fences, sidewalks). `export.py`
+  writes the base GLB (Ground, Greenery, Water, Roads, RoadMarkings,
+  Footpaths, SchoolMarker; 5.7 MiB, extents 2,000.0 × 30.2 × 2,000.0 m), then
+  wipes and rewrites `output/chunks/` (2,517 GLBs + `manifest.json`, 494 MiB;
+  full scene extents with chunks 2,001.8 × 73.4 × 2,001.8 m).
 - **Elevation:** no DEM is used. The ground is a flat plane at the local datum
   (`config.ground_elevation_m = 0.0`).
 - **Roads:** a road's width comes from `width`, else `lanes × 3.0 m`, else a
@@ -512,10 +599,18 @@ silently invented facts:
 - **OSM snapshot:** fetched `2026-12-19T20:50:48Z` from the Overpass France
   instance (5,799 elements); Nominatim returned the English name/address for
   the same verified object.
-- **Size warning:** at the 2 km default the GLB is 413 MiB / 5.15 M triangles.
-  The browser viewer loads it in a few seconds locally (5.2 M triangles
-  reported, no console errors), but it is heavy for low-end GPUs. Use
-  `--radius 500` (1 km × 1 km) or `--radius 200` for a lighter model.
+- **Size warning:** the 2 km output is now a base GLB (5.7 MiB) plus 2,517
+  chunk files (494 MiB on disk, 5.86 M triangles across all LODs). The viewer
+  loads the base GLB + 1,007 far-LOD chunks (~338k triangles drawn from the
+  air) in about 2 s locally, and full-detail LOD0 chunks only for cells near
+  the camera; an idle view renders nothing (on-demand rendering). For a
+  lighter disk footprint use `--radius 500` (1 km × 1 km) or `--radius 200`.
+- **Chunk count:** every layer/cell/LOD is a separate HTTP request when it is
+  first needed. Most chunks (every non-empty cell) are kept at their far LOD
+  once loaded, while LOD0/LOD1 meshes are loaded and disposed as the camera
+  moves; on a slow disk or single-threaded server the first load takes longer
+  (the bundled `view_model.py` uses a threading server with HTTP/1.1
+  keep-alive).
 
 OpenStreetMap data © OpenStreetMap contributors, available under the Open
 Database License (ODbL 1.0). Imagery © Esri, Maxar, Earthstar Geographics,
@@ -530,6 +625,9 @@ Edit `config.py` or override the radius on the command line. Main knobs:
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `radius_m` | `1000.0` | Half-size of the square map (m); 1000 → 2,000 × 2,000 m (use 200 for the old 400 m map) |
+| `chunk_dir`, `chunk_size_m` | `output/chunks`, `125.0` | Chunked LOD output folder and grid cell size (16 × 16 cells at 2 km) |
+| `chunk_lod_near_m`, `chunk_lod_mid_m` | `160.0`, `520.0` | Viewer LOD switch distances (LOD0 inside near, LOD1 inside mid, far LOD beyond) |
+| `chunk_atlas_jpeg_quality`, `chunk_lod1_atlas_px` | `88`, `256` | Embedded JPEG atlas quality for chunks and pixel size of the LOD1 atlas |
 | `meters_per_level` | `3.0` | Metres per building level |
 | `default_building_levels` | `3.0` | Fallback when height tags are absent |
 | `default_sidewalk_width_m` | `1.5` | Default sidewalk strip width |
@@ -594,7 +692,8 @@ mesh.py                    textured/vertex-coloured mesh builder and polygon tri
 buildings.py               heights, RoofSpec selection, building styles, school-marker placement
 details.py                 facades, roofs, balconies, chimneys, parapets, markings, paths, trees
 streetscape.py             inferred kerbs, street/schoolyard trees, fences and hedges
-export.py                  scene assembly and GLB export
+chunks.py                  chunked LOD world: 125 m grid, per-cell builders, chunk GLBs + manifest
+export.py                  base scene assembly, base GLB export and chunk export orchestration
 preview.py                 optional top-down and angled PNG rendering (python preview.py / --previews)
 view_model.py              loopback-only server that opens the interactive viewer
 viewer/index.html          Three.js viewer (orbit/pan/zoom, layers, inspect, presets)

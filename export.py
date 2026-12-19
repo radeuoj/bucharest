@@ -18,11 +18,16 @@ from details import (
     build_footpath_geometry,
     draw_footpath_geometries,
 )
+from chunks import ChunkBuilders, ChunkGrid, atlas_images, export_chunks
 from fetch import Area, OSMData
 from imagery import analyse_imagery
 from mesh import MeshBuilder, iter_polygons, polygonal
 from roads import RoadNetwork
-from streetscape import add_all_trees, add_fences, add_kerbs
+from streetscape import (
+    add_all_trees_chunked,
+    add_fences_chunked,
+    add_sidewalks_chunked,
+)
 from style import linear_rgba, make_atlas_image, shade
 
 
@@ -131,11 +136,20 @@ def build_scene(
     buildings: list[Building],
     marker: SchoolMarker,
     cfg: Config,
-) -> trimesh.Scene:
+) -> tuple[trimesh.Scene, ChunkBuilders]:
+    """Build the base GLB scene and the chunked-LOD builders.
+
+    The base scene keeps the cheap, always-visible layers (Ground, Greenery,
+    Water, Roads, RoadMarkings, Footpaths and the SchoolMarker).  Buildings,
+    Trees, Fences and Sidewalks go into ``ChunkBuilders`` as per-cell meshes at
+    several LODs; ``export_chunks`` writes them as separate GLBs + manifest.
+    """
     scene = trimesh.Scene()
     atlas = make_atlas_image()
     radius = cfg.radius_m
     clip_box = box(-radius, -radius, radius, radius)
+    grid = ChunkGrid(radius, cfg.chunk_size_m)
+    chunks = ChunkBuilders(grid, cfg)
 
     # 1. Ground -----------------------------------------------------------------
     _add_ground(scene, cfg, atlas)
@@ -241,35 +255,33 @@ def build_scene(
     else:
         print("Footpaths: no foot/cycle ways in this bbox (no Footpaths node exported)")
 
-    # 6. Sidewalks ----------------------------------------------------------------
+    # 6. Sidewalks -> chunks (LOD0 raised strips with kerbs, LOD1 flat paving).
+    sidewalk_stats = add_sidewalks_chunked(chunks, road_network, cfg)
     if road_network.sidewalk_surface is not None:
-        sidewalk_builder = MeshBuilder()
-        sidewalk_builder.add_extruded_geometry(
-            road_network.sidewalk_surface,
-            0.0,
-            cfg.sidewalk_height_m,
-            cfg.colors["sidewalk"],
-            "paving",
-            side_colour=shade(cfg.colors["sidewalk"], 0.72),
-            side_tile="paving",
-        )
-        kerb_area = add_kerbs(sidewalk_builder, road_network, cfg)
-        _add_builder(scene, sidewalk_builder, "Sidewalks", cfg, atlas)
         print(
-            f"Sidewalks: {road_network.sidewalk_area_m2:.0f} m2, "
-            f"{kerb_area:.0f} m2 kerb band along carriageway edges"
+            f"Sidewalks: {sidewalk_stats['area_m2']:.0f} m2, "
+            f"{sidewalk_stats['kerb_area_m2']:.0f} m2 kerb band along carriageway "
+            "edges (chunked, LOD0 + LOD1)"
         )
 
-    # 7. Buildings ----------------------------------------------------------------
-    building_builder = MeshBuilder()
+    # 7. Buildings -> chunks (LOD0 full, LOD1 mid, LOD2 far block).
     for building in buildings:
-        add_building(building_builder, building, cfg)
-    _add_builder(scene, building_builder, "Buildings", cfg, atlas)
+        anchor = building.geometry.representative_point()
+        for lod in (0, 1, 2):
+            add_building(
+                chunks.for_point("Buildings", lod, anchor.x, anchor.y),
+                building,
+                cfg,
+                lod=lod,
+            )
+    print(
+        f"Buildings: {len(buildings)} chunked (LOD0 full detail, LOD1 mid, "
+        "LOD2 far block)"
+    )
 
-    # 8. Trees: OSM trees, park scatter, street trees and schoolyard trees --------
-    trees = MeshBuilder()
-    tree_counts = add_all_trees(
-        trees,
+    # 8. Trees -> chunks (LOD0 full, LOD1 stub + blob, LOD2 blob only).
+    tree_counts = add_all_trees_chunked(
+        chunks,
         data,
         road_network,
         buildings,
@@ -280,15 +292,13 @@ def build_scene(
         imagery=imagery,
     )
     tree_count = sum(tree_counts.values())
-    if tree_count:
-        _add_builder(scene, trees, "Trees", cfg, atlas)
     if tree_counts["detected"]:
         print(
             "Trees: "
             f"{tree_count} low-poly trees ({tree_counts['detected']} crowns detected "
             "in the imagery with trunk height and crown radius from the imagery; "
             f"{tree_counts['mapped']} mapped OSM nodes, "
-            f"{tree_counts['tree_row']} from OSM tree rows)"
+            f"{tree_counts['tree_row']} from OSM tree rows; chunked, LOD0-2)"
         )
     else:
         print(
@@ -297,13 +307,12 @@ def build_scene(
             f"sidewalk strips, {tree_counts['yard']} inferred schoolyard trees, "
             f"{tree_counts['park']} scattered in mapped greenery, "
             f"{tree_counts['mapped']} mapped OSM nodes, "
-            f"{tree_counts['tree_row']} from OSM tree rows)"
+            f"{tree_counts['tree_row']} from OSM tree rows; chunked, LOD0-2)"
         )
 
-    # 9. Fences: OSM barriers, school perimeter, front-yard fences and hedges -----
-    fence_builder = MeshBuilder()
-    fence_stats = add_fences(
-        fence_builder,
+    # 9. Fences: OSM barriers, school perimeter, front-yard fences and hedges -> chunks.
+    fence_stats = add_fences_chunked(
+        chunks,
         data,
         road_network,
         buildings,
@@ -314,8 +323,6 @@ def build_scene(
         cfg,
         imagery=imagery,
     )
-    if fence_builder.faces:
-        _add_builder(scene, fence_builder, "Fences", cfg, atlas)
     print(
         "Fences: "
         f"{fence_stats['mapped']} mapped OSM barriers ({fence_stats['mapped_m']:.0f} m), "
@@ -324,16 +331,36 @@ def build_scene(
         f"{fence_stats['detected_hedges']} imagery-detected hedges "
         f"({fence_stats['detected_hedge_m']:.0f} m), "
         f"{fence_stats['yard_iron']} procedural front-yard iron fences ({fence_stats['yard_m']:.0f} m) and "
-        f"{fence_stats['yard_hedge']} procedural hedges"
+        f"{fence_stats['yard_hedge']} procedural hedges (chunked, LOD0 + LOD1)"
     )
 
-    # 10. School marker -----------------------------------------------------------
+    # 10. School marker (stays in the always-visible base scene) ------------------
     marker_mesh = _marker_mesh(marker, cfg)
     scene.add_geometry(
         marker_mesh, node_name="SchoolMarker", geom_name="SchoolMarker"
     )
 
-    return scene
+    return scene, chunks
+
+
+def build_world(data, road_network, buildings, marker, cfg: Config) -> dict:
+    """Build and export the base GLB plus the chunked LOD world."""
+    scene, chunks = build_scene(data, road_network, buildings, marker, cfg)
+    export_glb(scene, cfg)
+    atlas_full, atlas_small = atlas_images(cfg)
+    chunk_summary = export_chunks(chunks, cfg, atlas_full, atlas_small)
+    print(
+        f"Chunks: {chunk_summary['files']} GLB files in {chunk_summary['dir']} "
+        f"({chunk_summary['bytes'] / (1024 * 1024):.1f} MiB)"
+    )
+    for layer, layer_stats in chunk_summary["layers"].items():
+        print(
+            f"  {layer:<10} cells={layer_stats['cells']:>3} files={layer_stats['files']:>4} "
+            f"triangles={layer_stats['triangles']:>8} "
+            f"size={layer_stats['bytes'] / (1024 * 1024):>6.1f} MiB"
+        )
+    print(f"  manifest: {chunk_summary['dir'] / 'manifest.json'}")
+    return chunk_summary
 
 
 def export_glb(scene: trimesh.Scene, cfg: Config) -> None:

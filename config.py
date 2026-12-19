@@ -28,6 +28,17 @@ class Config:
     data_dir: Path = ROOT / "data"
     output_dir: Path = ROOT / "output"
     glb_name: str = "bucharest_tudor_vianu.glb"
+    # Chunked LOD world: the heavy layers (buildings, trees, fences and
+    # sidewalks) are written as separate per-cell GLB files at several detail
+    # levels under output/chunks/, plus a manifest.json the viewer streams.
+    # The base GLB keeps the cheap always-visible layers (ground, roads,
+    # greenery, water, markings, footpaths, school marker).
+    chunk_dir: Path = ROOT / "output" / "chunks"
+    chunk_size_m: float = 125.0
+    chunk_lod_near_m: float = 160.0
+    chunk_lod_mid_m: float = 520.0
+    chunk_atlas_jpeg_quality: int = 88
+    chunk_lod1_atlas_px: int = 256
     # Curated, per-building style overrides keyed by OSM type/id (optional).
     style_overrides_path: Path = ROOT / "data" / "building_styles.json"
 

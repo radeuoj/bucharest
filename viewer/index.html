@@ -537,11 +537,35 @@
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
     const GLB_URL = '../output/bucharest_tudor_vianu.glb';
+    const CHUNKS_URL = '../output/chunks/manifest.json';
+    const CHUNKS_BASE_URL = '../output/chunks/';
+    const MAX_CHUNK_LOADS = 8;
+    const TEXTURE_KEYS = [
+      'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap'
+    ];
 
     const NODE_ORDER = [
       'Buildings', 'Trees', 'Fences', 'Greenery', 'Water', 'Ground', 'Roads',
       'RoadMarkings', 'Footpaths', 'Sidewalks', 'SchoolMarker'
     ];
+    // Layers whose meshes cast sun shadows into the static shadow map.
+    const SHADOW_CASTERS = new Set([
+      'Buildings', 'Trees', 'Sidewalks', 'SchoolMarker'
+    ]);
+    function refreshShadowMap() {
+      renderer.shadowMap.needsUpdate = true;
+      requestRender();
+    }
+
+    // On-demand rendering: nothing is drawn while the view is still.  A frame
+    // is scheduled only by requestRender() (camera movement/damping, preset
+    // flights, layer toggles, resize, settings), so an idle viewer uses no GPU.
+    let frameHandle = 0;
+    let animating = false;
+    function requestRender() {
+      if (animating || frameHandle) return;
+      frameHandle = window.requestAnimationFrame(animate);
+    }
     const LABELS = {
       Buildings: 'Buildings',
       Trees: 'Trees',
@@ -592,6 +616,11 @@
     renderer.toneMappingExposure = 1.12;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // The map is static and the sun never moves, so the shadow map is rendered
+    // once and only refreshed when a shadow-casting layer is toggled (or when
+    // LOD chunks are swapped later).  Without this, Three.js re-renders the
+    // shadow pass (Buildings, Trees, Sidewalks...) on every single frame.
+    renderer.shadowMap.autoUpdate = false;
     stage.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -608,6 +637,9 @@
     controls.maxDistance = 1100;
     controls.maxPolarAngle = Math.PI * 0.495;
     controls.screenSpacePanning = false;
+    // OrbitControls dispatches 'change' whenever the camera actually moves
+    // (drag, wheel, touch, damping); use it to wake the render loop.
+    controls.addEventListener('change', requestRender);
 
     const hemisphere = new THREE.HemisphereLight(0xd7e4ef, 0x4a4134, 1.35);
     scene.add(hemisphere);
@@ -695,6 +727,7 @@
         fromTarget: controls.target.clone(),
         toTarget: preset.target
       };
+      requestRender();
     }
 
     function applyView(name) {
@@ -706,26 +739,22 @@
       scene.fog.near = focusDistance * 1.35;
       scene.fog.far = focusDistance * 3.0;
       controls.update();
+      requestRender();
     }
 
-    function updateStats() {
-      if (!model) return;
-      let triangles = 0;
-      let meshes = 0;
-      model.traverse((object) => {
-        if (!object.isMesh) return;
-        meshes += 1;
-        const geometry = object.geometry;
-        if (geometry.index) {
-          triangles += geometry.index.count / 3;
-        } else if (geometry.attributes.position) {
-          triangles += geometry.attributes.position.count / 3;
-        }
-      });
-      const compact = new Intl.NumberFormat('en-GB', {
-        notation: 'compact', maximumFractionDigits: 1
-      }).format(triangles);
-      const ground = model.getObjectByName('Ground');
+    let mapSizeLabel = 'Static map';
+    let lastStatsText = '';
+
+    function trianglesOf(object) {
+      const geometry = object.geometry;
+      if (!geometry) return 0;
+      if (geometry.index) return geometry.index.count / 3;
+      if (geometry.attributes.position) return geometry.attributes.position.count / 3;
+      return 0;
+    }
+
+    function updateMapSizeLabel() {
+      const ground = baseModel ? baseModel.getObjectByName('Ground') : null;
       const groundBox = ground ? new THREE.Box3().setFromObject(ground) : bounds;
       const groundSize = groundBox.getSize(new THREE.Vector3());
       const side = (value) => new Intl.NumberFormat('en-GB', {
@@ -733,10 +762,43 @@
       }).format(value);
       const width = side(groundSize.x);
       const depth = side(groundSize.z);
-      statsEl.textContent =
-        `${compact} triangles · ${meshes} layer meshes · ${width} × ${depth} m`;
+      mapSizeLabel = `${width} × ${depth} m`;
       const mapSizeEl = document.getElementById('mapSize');
       if (mapSizeEl) mapSizeEl.textContent = `${width} m × ${depth} m static map`;
+    }
+
+    // "Triangles drawn" = every base-layer triangle in a visible layer plus
+    // the currently selected LOD chunks of visible layers.  It drops sharply
+    // when the camera climbs (far LODs) or when only nearby cells have LOD0.
+    function updateChunkStats() {
+      if (!model) return;
+      let baseTriangles = 0;
+      if (baseModel) {
+        baseModel.traverse((object) => {
+          if (!object.isMesh) return;
+          if (layerVisibility[categoryOf(object)] === false) return;
+          baseTriangles += trianglesOf(object);
+        });
+      }
+      let chunkTriangles = 0;
+      let loaded = 0;
+      for (const state of chunkStates) {
+        if (state.currentLod === null) continue;
+        loaded += 1;
+        if (layerVisibility[state.layer] === false) continue;
+        chunkTriangles += state.triangles;
+      }
+      const total = Math.round(baseTriangles + chunkTriangles);
+      const compact = new Intl.NumberFormat('en-GB', {
+        notation: 'compact', maximumFractionDigits: 1
+      }).format(total);
+      const text =
+        `${compact} triangles drawn · ${loaded}/${chunkStates.length} chunks · ` +
+        `${mapSizeLabel}`;
+      if (text !== lastStatsText) {
+        lastStatsText = text;
+        statsEl.textContent = text;
+      }
     }
 
     function isShown(object) {
@@ -772,6 +834,7 @@
       NODE_ORDER.forEach((name) => {
         const object = model.getObjectByName(name);
         if (!object) return;
+        layerVisibility[name] = true;
         const label = document.createElement('label');
         label.className = 'layer';
         label.title = `Show or hide ${LABELS[name]}`;
@@ -780,6 +843,21 @@
         input.checked = true;
         input.addEventListener('change', () => {
           object.visible = input.checked;
+          layerVisibility[name] = input.checked;
+          if (SHADOW_CASTERS.has(name)) refreshShadowMap();
+          if (chunkLayers.has(name)) {
+            if (input.checked) {
+              updateStreaming(true);
+            } else {
+              for (const state of chunkStates) {
+                if (state.layer === name) state.pendingLod = null;
+              }
+              chunkQueue = chunkQueue.filter((item) => item.state.layer !== name);
+              pumpQueue();
+            }
+          }
+          statsDirty = true;
+          requestRender();
         });
         const dot = document.createElement('span');
         dot.className = 'dot';
@@ -791,34 +869,40 @@
       });
     }
 
-    function configureMeshes() {
-      const castLayers = new Set(['Buildings', 'Trees', 'Sidewalks', 'SchoolMarker']);
-      const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
-      model.traverse((object) => {
-        if (!object.isMesh) return;
-        const category = categoryOf(object);
-        object.castShadow = castLayers.has(category);
-        object.receiveShadow = true;
-        object.frustumCulled = true;
+    // ------------------------------------------------------------------
+    // Chunked LOD world: base GLB (flat layers) + streamed chunk GLBs
+    // ------------------------------------------------------------------
+    const gltfLoader = new GLTFLoader();
+    let baseModel = null;
+    let worldManifest = null;
+    const chunkLayers = new Map();     // layer name -> THREE.Group
+    const chunkStates = [];            // one state per (layer, cell)
+    const layerVisibility = {};
+    let lodNear = 160;
+    let lodMid = 520;
+    let chunkQueue = [];
+    let chunkLoadsInFlight = 0;
+    let initialStreaming = false;
+    let initialTotal = 0;
+    let initialDone = 0;
+    let statsDirty = true;
+    const lastLodCamera = new THREE.Vector3(1e9, 1e9, 1e9);
 
-        // Thin facade details (1-4 cm proud of walls) and large ground
-        // overlays are separated by only centimetres. Anisotropic filtering
-        // keeps their atlas textures from shimmering at grazing angles, while
-        // the logarithmic depth buffer keeps the sub-centimetre depth gaps
-        // resolvable when the camera is far away.
+    function setupMaterials(root) {
+      const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+      root.traverse((object) => {
+        if (!object.isMesh) return;
         const materials = Array.isArray(object.material)
           ? object.material
           : [object.material];
         for (const material of materials) {
           if (!material) continue;
-          for (const key of [
-            'map',
-            'normalMap',
-            'roughnessMap',
-            'metalnessMap',
-            'emissiveMap',
-            'aoMap'
-          ]) {
+          // Thin facade details (1-4 cm proud of walls) and large ground
+          // overlays are separated by only centimetres. Anisotropic filtering
+          // keeps their atlas textures from shimmering at grazing angles, while
+          // the logarithmic depth buffer keeps the sub-centimetre depth gaps
+          // resolvable when the camera is far away.
+          for (const key of TEXTURE_KEYS) {
             const texture = material[key];
             if (!texture || !texture.isTexture) continue;
             texture.anisotropy = maxAnisotropy;
@@ -831,13 +915,241 @@
       });
     }
 
-    function onModelLoaded(gltf) {
-      model = gltf.scene;
-      model.name = 'TudorVianuMap';
-      scene.add(model);
-      configureMeshes();
+    function configureMeshes() {
+      model.traverse((object) => {
+        if (!object.isMesh) return;
+        const category = categoryOf(object);
+        object.castShadow = SHADOW_CASTERS.has(category);
+        object.receiveShadow = true;
+        object.frustumCulled = true;
+      });
+      setupMaterials(model);
+    }
 
-      bounds = new THREE.Box3().setFromObject(model);
+    function disposeObject(object) {
+      object.traverse((child) => {
+        if (!child.isMesh) return;
+        if (child.geometry) child.geometry.dispose();
+        const materials = Array.isArray(child.material) ? child.material : [child.material];
+        for (const material of materials) {
+          if (!material) continue;
+          for (const key of TEXTURE_KEYS) {
+            const texture = material[key];
+            if (texture && texture.isTexture) texture.dispose();
+          }
+          material.dispose();
+        }
+      });
+    }
+
+    function setupChunks(manifest) {
+      worldManifest = manifest;
+      lodNear = Number(manifest.lod_distances_m.near);
+      lodMid = Number(manifest.lod_distances_m.mid);
+      for (const layerName of Object.keys(manifest.layers)) {
+        if (!(layerName in LABELS)) continue;
+        const group = new THREE.Group();
+        group.name = layerName;
+        group.userData.chunkLayer = true;
+        model.add(group);
+        chunkLayers.set(layerName, group);
+        layerVisibility[layerName] = true;
+      }
+      const byKey = new Map();
+      for (const entry of manifest.chunks) {
+        if (!chunkLayers.has(entry.layer)) continue;
+        const key = `${entry.layer}|${entry.ix}|${entry.iy}`;
+        let state = byKey.get(key);
+        if (!state) {
+          state = {
+            layer: entry.layer, ix: entry.ix, iy: entry.iy,
+            lods: {}, maxLod: 0, bounds: null,
+            currentLod: null, object: null, pendingLod: null,
+            triangles: 0, dist: Infinity, initialCounted: false,
+            group: chunkLayers.get(entry.layer)
+          };
+          byKey.set(key, state);
+          chunkStates.push(state);
+        }
+        state.lods[entry.lod] = entry;
+        state.maxLod = Math.max(state.maxLod, entry.lod);
+        const b = entry.bounds;
+        if (!state.bounds) {
+          state.bounds = b.slice();
+        } else {
+          for (let i = 0; i < 3; i += 1) {
+            state.bounds[i] = Math.min(state.bounds[i], b[i]);
+            state.bounds[i + 3] = Math.max(state.bounds[i + 3], b[i + 3]);
+          }
+        }
+      }
+    }
+
+    function distanceToBounds(point, b) {
+      const dx = Math.max(b[0] - point.x, 0, point.x - b[3]);
+      const dy = Math.max(b[1] - point.y, 0, point.y - b[4]);
+      const dz = Math.max(b[2] - point.z, 0, point.z - b[5]);
+      return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    function desiredLod(state, dist) {
+      let raw = dist < lodNear ? 0 : (dist < lodMid ? 1 : state.maxLod);
+      raw = Math.min(raw, state.maxLod);
+      while (raw > 0 && !(raw in state.lods)) raw -= 1;
+      if (!(raw in state.lods)) return state.maxLod;
+      const cur = state.currentLod;
+      if (cur === null || raw === cur) return raw;
+      // Hysteresis: upgrade only once safely inside the closer band, downgrade
+      // only once safely outside the current band, so chunks do not flicker
+      // back and forth at the threshold.
+      if (raw < cur) {
+        const limit = raw === 0 ? lodNear : lodMid;
+        return dist < limit * 0.85 ? raw : cur;
+      }
+      const limit = cur === 0 ? lodNear : lodMid;
+      return dist > limit * 1.15 ? raw : cur;
+    }
+
+    function enqueueChunk(state, lod, dist) {
+      const priority = state.currentLod === null ? 0 : (lod < state.currentLod ? 1 : 2);
+      chunkQueue.push({ state, lod, dist, priority });
+    }
+
+    function updateStreaming(force = false) {
+      if (!worldManifest) return;
+      const cam = camera.position;
+      if (!force && cam.distanceToSquared(lastLodCamera) < 4.0) return;
+      lastLodCamera.copy(cam);
+      let queued = false;
+      for (const state of chunkStates) {
+        if (layerVisibility[state.layer] === false) continue;
+        const dist = distanceToBounds(cam, state.bounds);
+        state.dist = dist;
+        const want = desiredLod(state, dist);
+        if (want === state.currentLod) {
+          state.pendingLod = null;
+          continue;
+        }
+        if (state.pendingLod === want) continue;
+        if (!(want in state.lods)) continue;
+        state.pendingLod = want;
+        enqueueChunk(state, want, dist);
+        queued = true;
+      }
+      if (queued) pumpQueue();
+    }
+
+    function pumpQueue() {
+      while (chunkLoadsInFlight < MAX_CHUNK_LOADS && chunkQueue.length) {
+        chunkQueue.sort((a, b) => (a.priority - b.priority) || (a.dist - b.dist));
+        const item = chunkQueue.shift();
+        const state = item.state;
+        const layerOn = layerVisibility[state.layer] !== false;
+        if (state.pendingLod !== item.lod || state.currentLod === item.lod || !layerOn) {
+          if (state.pendingLod === item.lod) state.pendingLod = null;
+          continue;
+        }
+        startChunkLoad(state, item.lod);
+      }
+    }
+
+    function startChunkLoad(state, lod) {
+      const entry = state.lods[lod];
+      chunkLoadsInFlight += 1;
+      gltfLoader.load(
+        CHUNKS_BASE_URL + entry.file,
+        (gltf) => {
+          chunkLoadsInFlight -= 1;
+          onChunkLoaded(state, lod, entry, gltf);
+        },
+        undefined,
+        (error) => {
+          chunkLoadsInFlight -= 1;
+          console.warn('Chunk failed to load:', entry.file, error);
+          if (state.pendingLod === lod) state.pendingLod = null;
+          markInitialDone(state);
+          pumpQueue();
+        }
+      );
+    }
+
+    function markInitialDone(state) {
+      if (!initialStreaming || state.initialCounted) return;
+      state.initialCounted = true;
+      initialDone += 1;
+      updateInitialProgress();
+      if (initialDone >= initialTotal) finishInitialStreaming();
+    }
+
+    function prepareChunkObject(object, state, lod) {
+      const casts = SHADOW_CASTERS.has(state.layer) && lod <= 1;
+      object.traverse((child) => {
+        if (!child.isMesh) return;
+        child.castShadow = casts;
+        child.receiveShadow = true;
+        child.frustumCulled = true;
+      });
+      setupMaterials(object);
+    }
+
+    function onChunkLoaded(state, lod, entry, gltf) {
+      const requested = state.pendingLod === lod;
+      if (requested) state.pendingLod = null;
+      const object = gltf.scene;
+      // A stale, coarser load may finish after the camera already moved
+      // closer. Never replace a better LOD with a worse one unless that
+      // coarser LOD is what is currently requested (a real downgrade).
+      if (
+        state.currentLod !== null &&
+        lod > state.currentLod &&
+        !requested
+      ) {
+        disposeObject(object);
+        pumpQueue();
+        return;
+      }
+      prepareChunkObject(object, state, lod);
+      state.group.add(object);
+      if (state.object) {
+        state.group.remove(state.object);
+        disposeObject(state.object);
+      }
+      state.object = object;
+      state.currentLod = lod;
+      state.triangles = entry.triangles;
+      if (SHADOW_CASTERS.has(state.layer) && lod <= 1) refreshShadowMap();
+      statsDirty = true;
+      markInitialDone(state);
+      requestRender();
+      pumpQueue();
+    }
+
+    function updateInitialProgress() {
+      const pct = initialTotal > 0 ? Math.min(100, (initialDone / initialTotal) * 100) : 100;
+      progressBar.style.width = `${pct.toFixed(1)}%`;
+      loaderMessage.textContent =
+        `Streaming distant LOD chunks… ${initialDone} / ${initialTotal}`;
+    }
+
+    function finishInitialStreaming() {
+      if (!initialStreaming) return;
+      initialStreaming = false;
+      statsDirty = true;
+      requestRender();
+      loaderEl.classList.add('hidden');
+      window.setTimeout(() => {
+        if (loaderEl.parentNode) loaderEl.remove();
+      }, 400);
+    }
+
+    function onModelLoaded(gltf, manifest) {
+      baseModel = gltf.scene;
+      model = new THREE.Group();
+      model.name = 'TudorVianuMap';
+      model.add(baseModel);
+      scene.add(model);
+
+      bounds = new THREE.Box3().setFromObject(baseModel);
       const size = bounds.getSize(new THREE.Vector3());
       center = bounds.getCenter(new THREE.Vector3());
       span = Math.max(size.x, size.z, 40);
@@ -860,19 +1172,30 @@
       camera.far = Math.max(2600, controls.maxDistance * 2.2);
       camera.updateProjectionMatrix();
 
-      buildLayerControls();
-      updateStats();
+      updateMapSizeLabel();
+      configureMeshes();        // base layers (flat world + school marker)
+      setupChunks(manifest);    // creates the chunk layer groups
+      buildLayerControls();     // now sees base and chunk layers
       applyView('overview');
+      refreshShadowMap();       // first frame renders the one static shadow map
       controls.saveState();
+      updateChunkStats();
 
-      loaderEl.classList.add('hidden');
-      window.setTimeout(() => loaderEl.remove(), 400);
+      initialStreaming = chunkStates.length > 0;
+      initialTotal = chunkStates.length;
+      initialDone = 0;
+      if (initialStreaming) {
+        updateInitialProgress();
+        updateStreaming(true);  // request the far LOD of every chunk
+      } else {
+        finishInitialStreaming();
+      }
     }
 
     function showLoadError(message) {
       loaderEl.classList.remove('hidden');
       loaderBox.classList.add('error');
-      loaderTitle.textContent = 'Could not load the GLB';
+      loaderTitle.textContent = 'Could not load the map';
       loaderMessage.innerHTML = message;
       progressBar.style.width = '0%';
     }
@@ -886,32 +1209,47 @@
         'Then reload this page.'
       );
     } else {
-      const loader = new GLTFLoader();
-      loader.load(
-        GLB_URL,
-        onModelLoaded,
-        (event) => {
-          if (event.total > 0) {
-            const percent = Math.min(100, (event.loaded / event.total) * 100);
-            progressBar.style.width = `${percent.toFixed(1)}%`;
-            loaderMessage.textContent =
-              `Fetching the GLB and its embedded procedural atlas… ${percent.toFixed(0)}%`;
-          } else if (event.loaded) {
-            const mb = (event.loaded / (1024 * 1024)).toFixed(1);
-            loaderMessage.textContent =
-              `Fetching the GLB and its embedded procedural atlas… ${mb} MiB`;
+      const basePromise = new Promise((resolve, reject) => {
+        gltfLoader.load(
+          GLB_URL,
+          resolve,
+          (event) => {
+            if (event.total > 0) {
+              const percent = Math.min(100, (event.loaded / event.total) * 100);
+              progressBar.style.width = `${percent.toFixed(1)}%`;
+              loaderMessage.textContent =
+                `Fetching the base map GLB… ${percent.toFixed(0)}%`;
+            } else if (event.loaded) {
+              const mb = (event.loaded / (1024 * 1024)).toFixed(1);
+              loaderMessage.textContent = `Fetching the base map GLB… ${mb} MiB`;
+            }
+          },
+          (error) => reject({ kind: 'base', error })
+        );
+      });
+      const manifestPromise = fetch(CHUNKS_URL, { cache: 'no-store' }).then((response) => {
+        if (!response.ok) throw { kind: 'manifest', status: response.status };
+        return response.json();
+      });
+      Promise.all([basePromise, manifestPromise])
+        .then(([gltf, manifest]) => onModelLoaded(gltf, manifest))
+        .catch((problem) => {
+          console.error(problem);
+          if (problem && problem.kind === 'manifest') {
+            showLoadError(
+              'The chunk manifest <code>../output/chunks/manifest.json</code> is missing or unreadable. ' +
+              'Rebuild the map with <code>python build_map.py</code> (it writes the chunked ' +
+              'LOD world into <code>output/chunks/</code>) and reload this page.'
+            );
+          } else {
+            showLoadError(
+              'The viewer could not fetch <code>../output/bucharest_tudor_vianu.glb</code>. ' +
+              'Make sure the model has been built (<code>python build_map.py</code>) ' +
+              'and that you opened the viewer through the local server ' +
+              '(<code>python view_model.py</code>).'
+            );
           }
-        },
-        (error) => {
-          console.error(error);
-          showLoadError(
-            'The viewer could not fetch <code>../output/bucharest_tudor_vianu.glb</code>. ' +
-            'Make sure the model has been built (<code>python build_map.py</code>) ' +
-            'and that you opened the viewer through the local server ' +
-            '(<code>python view_model.py</code>).'
-          );
-        }
-      );
+        });
     }
 
     document.querySelectorAll('[data-view]').forEach((button) => {
@@ -938,10 +1276,13 @@
           materials.forEach((material) => { material.needsUpdate = true; });
         }
       });
+      if (enabled) refreshShadowMap();  // static shadow map was paused while off
+      requestRender();
     });
 
     document.getElementById('grid').addEventListener('change', (event) => {
       grid.visible = event.target.checked;
+      requestRender();
     });
 
     const raycaster = new THREE.Raycaster();
@@ -1009,10 +1350,12 @@
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(window.innerWidth, window.innerHeight);
+      requestRender();
     });
 
     function animate(now) {
-      requestAnimationFrame(animate);
+      frameHandle = 0;
+      animating = true;
 
       if (flight) {
         const t = Math.min(1, (now - flight.start) / flight.duration);
@@ -1022,14 +1365,26 @@
         if (t >= 1) flight = null;
       }
 
-      controls.update();
+      // update() returns true while the camera is still moving (drag, wheel,
+      // inertia/damping); that keeps the loop alive until everything settles.
+      const cameraMoved = controls.update();
+      const keepGoing = cameraMoved || Boolean(flight);
       const viewDistance = camera.position.distanceTo(controls.target);
       scene.fog.near = viewDistance * 1.35;
       scene.fog.far = viewDistance * 3.0;
       updateCompass();
+      // Stream LOD chunks for the new camera position (no-op until the
+      // camera has actually moved a couple of metres).
+      updateStreaming(false);
+      if (statsDirty) {
+        statsDirty = false;
+        updateChunkStats();
+      }
       renderer.render(scene, camera);
+      animating = false;
+      if (keepGoing) requestRender();
     }
-    requestAnimationFrame(animate);
+    requestRender();
   </script>
 </body>
 </html>

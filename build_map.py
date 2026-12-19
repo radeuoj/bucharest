@@ -1,4 +1,4 @@
-"""Build the static Tudor Vianu school-area map (Y-up GLB).
+"""Build the static Tudor Vianu school-area map (base GLB + chunked LOD world).
 
 Usage:
     python build_map.py
@@ -18,7 +18,7 @@ import trimesh
 
 from buildings import build_buildings, find_school_marker
 from config import Config
-from export import build_scene, export_glb
+from export import build_world
 from fetch import load_area_data
 from roads import build_road_network
 
@@ -50,11 +50,11 @@ def run(cfg: Config, refresh: bool = False, previews: bool = False) -> None:
         f"north {marker.y:.1f} m"
     )
 
-    # 4. Export one Y-up GLB with named category nodes.
-    scene = build_scene(data, road_network, buildings, marker, cfg)
-    export_glb(scene, cfg)
+    # 4. Export the base GLB (flat always-visible layers) plus the chunked LOD
+    #    world (buildings, trees, fences, sidewalks per 125 m cell and LOD).
+    chunk_summary = build_world(data, road_network, buildings, marker, cfg)
 
-    # Reload the actual file to make sure the exported nodes are usable.
+    # Reload the base GLB to make sure the exported nodes are usable.
     loaded = trimesh.load(cfg.glb_path, force="scene")
     if not isinstance(loaded, trimesh.Scene):
         raise RuntimeError("Exported GLB did not reload as a scene")
@@ -100,7 +100,10 @@ def run(cfg: Config, refresh: bool = False, previews: bool = False) -> None:
         f"segments, {len(data.pathways)} foot/cycle ways, "
         f"{len(data.crossings)} crossings, {len(data.areas)} green/water areas"
     )
-    print(f"GLB: {cfg.glb_path}")
+    print(
+        f"GLB (base world): {cfg.glb_path}  +  {chunk_summary['files']} chunk "
+        f"files in {chunk_summary['dir']}"
+    )
     if previews:
         print(f"Previews: {cfg.output_dir / 'preview_topdown.png'}, "
               f"{cfg.output_dir / 'preview_angled.png'}")
