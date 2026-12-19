@@ -1,0 +1,41 @@
+# --- Python -----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.log
+
+# --- Editors / OS -----------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+
+# --- Downloaded imagery (Esri World Imagery) --------------------------------
+# Tile cache, QA overlay and manifests are local analysis data. They are
+# regenerated automatically by `python build_map.py`; the tiles are not meant
+# for redistribution, so keep data/imagery/ out of git.
+data/imagery/
+
+# --- Generated build outputs ------------------------------------------------
+# Regenerate with `python build_map.py` (the viewer loads output/*.glb, so a
+# fresh clone needs one build before `python view_model.py`).
+# Delete the next two lines if you would rather commit the built GLB and
+# preview images too.
+output/*.glb
+output/preview_*.png
+
+# --- Optional: network caches -----------------------------------------------
+# data/geocode.json (Nominatim) and data/osm.json (Overpass) are caches, but
+# they are small and they pin the exact OSM snapshot the map was built from.
+# Uncomment the next two lines to keep them out of git instead.
+# data/geocode.json
+# data/osm.json

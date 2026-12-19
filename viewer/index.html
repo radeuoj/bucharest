@@ -1,0 +1,1023 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tudor Vianu — Bucharest 3D map</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root {
+      --bg: #0b1014;
+      --panel: rgba(13, 19, 24, 0.82);
+      --panel-border: rgba(255, 255, 255, 0.12);
+      --text: #e9eef1;
+      --muted: #9aa8b2;
+      --accent: #e0a45c;
+      --accent-soft: rgba(224, 164, 92, 0.18);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 52% 32%, #27343e 0%, #172028 42%, #090d11 100%);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    #stage { position: fixed; inset: 0; }
+    #stage canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+
+    .card {
+      position: fixed;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 14px;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+
+    #titleCard {
+      top: 18px;
+      left: 18px;
+      padding: 13px 17px 12px;
+      max-width: min(390px, calc(100vw - 36px));
+      pointer-events: none;
+    }
+
+    #titleCard .eyebrow {
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+
+    #titleCard h1 {
+      margin: 4px 0 2px;
+      font-size: 20px;
+      font-weight: 650;
+      letter-spacing: 0.01em;
+    }
+
+    #titleCard p {
+      margin: 0;
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    #titleCard #stats {
+      margin-top: 6px;
+      font-size: 10.5px;
+      color: #c5b39c;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #panel {
+      top: 18px;
+      right: 18px;
+      width: 250px;
+      max-height: calc(100vh - 36px);
+      padding: 13px;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: #3a4750 transparent;
+    }
+
+    #panel::-webkit-scrollbar { width: 6px; }
+    #panel::-webkit-scrollbar-thumb { background: #3a4750; border-radius: 6px; }
+
+    .section + .section {
+      margin-top: 13px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .section-label {
+      display: block;
+      margin-bottom: 7px;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .view-buttons {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 5px;
+    }
+
+    button {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.055);
+      color: #dce4e8;
+      padding: 7px 5px;
+      font: inherit;
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    button:hover { background: rgba(255, 255, 255, 0.11); border-color: rgba(255, 255, 255, 0.2); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button.active {
+      background: var(--accent-soft);
+      border-color: rgba(224, 164, 92, 0.55);
+      color: #f4d7b3;
+    }
+
+    .layers {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px 8px;
+    }
+
+    .layer {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-size: 10.5px;
+      color: #cbd5db;
+      cursor: pointer;
+      user-select: none;
+      padding: 2px 0;
+    }
+
+    .layer input {
+      margin: 0;
+      width: 12px;
+      height: 12px;
+      accent-color: var(--accent);
+      cursor: pointer;
+      flex: 0 0 auto;
+    }
+
+    .layer .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex: 0 0 auto;
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+    }
+
+    .layer span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .options {
+      display: grid;
+      gap: 6px;
+    }
+
+    .options .layer { font-size: 11px; }
+
+    #hint {
+      position: fixed;
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%);
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: rgba(10, 15, 19, 0.62);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #b9c5cd;
+      font-size: 10.5px;
+      letter-spacing: 0.01em;
+      pointer-events: none;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      white-space: nowrap;
+    }
+
+    #credits {
+      position: fixed;
+      right: 18px;
+      bottom: 16px;
+      color: #73828d;
+      font-size: 9.5px;
+      letter-spacing: 0.02em;
+      pointer-events: none;
+      text-align: right;
+    }
+
+    #compass {
+      position: fixed;
+      left: 18px;
+      bottom: 16px;
+      width: 54px;
+      height: 54px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(11, 16, 20, 0.62);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      pointer-events: none;
+      display: grid;
+      place-items: center;
+    }
+
+    #compass::after {
+      content: "";
+      position: absolute;
+      width: 3px;
+      height: 3px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 2px rgba(224, 164, 92, 0.25);
+    }
+
+    #compassNeedle {
+      position: absolute;
+      inset: 6px;
+      transition: transform 0.06s linear;
+      will-change: transform;
+    }
+
+    #compassNeedle .north {
+      position: absolute;
+      top: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 0;
+      height: 0;
+      border-left: 4px solid transparent;
+      border-right: 4px solid transparent;
+      border-bottom: 13px solid var(--accent);
+    }
+
+    #compassNeedle .south {
+      position: absolute;
+      bottom: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 0;
+      height: 0;
+      border-left: 4px solid transparent;
+      border-right: 4px solid transparent;
+      border-top: 13px solid #5c6a74;
+    }
+
+    #compassNeedle .letter {
+      position: absolute;
+      top: 13px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 8px;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      color: #e8c79d;
+    }
+
+    #toast {
+      position: fixed;
+      left: 50%;
+      bottom: 56px;
+      transform: translateX(-50%) translateY(8px);
+      padding: 8px 13px;
+      border-radius: 9px;
+      border: 1px solid rgba(224, 164, 92, 0.35);
+      background: rgba(17, 23, 28, 0.94);
+      color: #f0dfc8;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      white-space: nowrap;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+    }
+
+    #toast.visible { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    #loader {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      background: rgba(7, 10, 13, 0.78);
+      backdrop-filter: blur(7px);
+      -webkit-backdrop-filter: blur(7px);
+      z-index: 20;
+      transition: opacity 0.35s ease;
+    }
+
+    #loader.hidden { opacity: 0; pointer-events: none; }
+
+    .loader-box {
+      width: min(420px, calc(100vw - 48px));
+      padding: 22px 24px;
+      border-radius: 16px;
+      border: 1px solid var(--panel-border);
+      background: rgba(15, 21, 26, 0.94);
+      text-align: center;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+    }
+
+    .loader-box .eyebrow {
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+
+    .loader-box h2 {
+      margin: 7px 0 6px;
+      font-size: 17px;
+      font-weight: 650;
+    }
+
+    .loader-box p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.55;
+    }
+
+    .loader-box code {
+      color: #e8c79d;
+      background: rgba(255, 255, 255, 0.07);
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 11px;
+    }
+
+    .progress {
+      margin-top: 15px;
+      height: 3px;
+      border-radius: 3px;
+      background: rgba(255, 255, 255, 0.1);
+      overflow: hidden;
+    }
+
+    #progressBar {
+      height: 100%;
+      width: 0%;
+      border-radius: 3px;
+      background: linear-gradient(90deg, #c6843f, #efc188);
+      transition: width 0.15s ease;
+    }
+
+    .loader-box.error h2 { color: #ffb4a8; }
+    .loader-box.error .eyebrow { color: #ff8d7a; }
+    .loader-box.error p { text-align: left; }
+
+    #panelToggle {
+      display: none;
+      position: fixed;
+      z-index: 30;
+    }
+
+    @media (max-width: 760px) {
+      #titleCard {
+        top: 10px;
+        left: 10px;
+        right: 10px;
+        max-width: none;
+        padding: 9px 13px 9px;
+      }
+      #titleCard h1 { margin: 2px 0 0; font-size: 16px; }
+      #titleCard p { display: none; }
+      #titleCard #stats { margin-top: 3px; font-size: 9.5px; }
+      #panel {
+        top: auto;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        width: auto;
+        max-height: 58vh;
+        padding: 14px 14px 58px;
+        border-radius: 18px 18px 0 0;
+        border-left: none;
+        border-right: none;
+        border-bottom: none;
+        box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.5);
+        transform: translateY(108%);
+        transition: transform 0.28s ease, visibility 0.28s ease;
+        visibility: hidden;
+        z-index: 12;
+      }
+      #panel.open { transform: translateY(0); visibility: visible; }
+      #panelToggle {
+        display: block;
+        right: 12px;
+        bottom: 12px;
+        padding: 10px 17px;
+        border-radius: 999px;
+        border: 1px solid rgba(224, 164, 92, 0.6);
+        background: rgba(17, 24, 30, 0.94);
+        color: #f4d7b3;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+      }
+      button { padding: 9px 6px; font-size: 11px; }
+      .layers { grid-template-columns: 1fr 1fr; gap: 7px 10px; }
+      .layer { font-size: 11px; padding: 3px 0; }
+      .layer input { width: 14px; height: 14px; }
+      #hint { display: none; }
+      #compass {
+        left: auto;
+        right: 12px;
+        top: 88px;
+        bottom: auto;
+        width: 44px;
+        height: 44px;
+      }
+      #credits { display: none; }
+      #toast {
+        bottom: 66px;
+        max-width: calc(100vw - 24px);
+        white-space: normal;
+        text-align: center;
+        line-height: 1.4;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+
+  <header id="titleCard" class="card">
+    <span class="eyebrow">Bucharest · Sector 1</span>
+    <h1>Tudor Vianu school area</h1>
+    <p>400 m × 400 m static map · real metres · Y-up GLB<br>
+       OpenStreetMap footprints, procedural textures and inferred detail</p>
+    <div id="stats">Loading model…</div>
+  </header>
+
+  <aside id="panel" class="card" aria-label="Viewer controls">
+    <div class="section">
+      <span class="section-label">Camera</span>
+      <div class="view-buttons">
+        <button type="button" data-view="overview" title="Overview (1)" class="active">Overview</button>
+        <button type="button" data-view="top" title="Top down (2)">Top</button>
+        <button type="button" data-view="school" title="Focus school (3)">School</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <span class="section-label">Layers</span>
+      <div id="layers" class="layers"></div>
+    </div>
+
+    <div class="section options">
+      <span class="section-label">Display</span>
+      <label class="layer"><input type="checkbox" id="shadows" checked><span>Sun shadows</span></label>
+      <label class="layer"><input type="checkbox" id="grid" checked><span>Ground grid</span></label>
+    </div>
+  </aside>
+
+  <button type="button" id="panelToggle" aria-controls="panel" aria-expanded="false">Controls</button>
+
+  <div id="compass" aria-hidden="true">
+    <div id="compassNeedle">
+      <span class="north"></span>
+      <span class="south"></span>
+      <span class="letter">N</span>
+    </div>
+  </div>
+
+  <div id="hint">Drag to orbit · scroll to zoom · right-drag to pan · click a surface to inspect</div>
+  <div id="credits">OpenStreetMap © contributors · procedural textures · no photos embedded</div>
+  <div id="toast"></div>
+
+  <div id="loader">
+    <div class="loader-box" id="loaderBox">
+      <span class="eyebrow">Loading scene</span>
+      <h2 id="loaderTitle">Bucharest — Tudor Vianu</h2>
+      <p id="loaderMessage">Fetching the GLB and its embedded procedural atlas…</p>
+      <div class="progress"><div id="progressBar"></div></div>
+    </div>
+  </div>
+
+  <script>
+    // Classic script: still runs when the page is opened from file://, where
+    // browsers refuse to load ES modules and fetch the local GLB.
+    if (window.location.protocol === 'file:') {
+      document.getElementById('loaderBox').classList.add('error');
+      document.getElementById('loaderTitle').textContent = 'Open through the local server';
+      document.getElementById('loaderMessage').innerHTML =
+        'Browsers block local models and ES modules on <code>file://</code> pages. ' +
+        'From the project folder run <code>python view_model.py</code>, then open ' +
+        '<code>http://127.0.0.1:8765/viewer/</code>.';
+    }
+  </script>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js",
+        "three/addons/": "./vendor/addons/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    const GLB_URL = '../output/bucharest_tudor_vianu.glb';
+
+    const NODE_ORDER = [
+      'Buildings', 'Trees', 'Fences', 'Greenery', 'Ground', 'Roads',
+      'RoadMarkings', 'Footpaths', 'Sidewalks', 'SchoolMarker'
+    ];
+    const LABELS = {
+      Buildings: 'Buildings',
+      Trees: 'Trees',
+      Fences: 'Fences & hedges',
+      Greenery: 'Greenery',
+      Ground: 'Ground',
+      Roads: 'Roads',
+      RoadMarkings: 'Road markings',
+      Footpaths: 'Footpaths',
+      Sidewalks: 'Sidewalks (with kerbs)',
+      SchoolMarker: 'School marker'
+    };
+    const SWATCH = {
+      Buildings: '#c9a97e',
+      Trees: '#4f7a3d',
+      Fences: '#3a463f',
+      Greenery: '#6f9b53',
+      Ground: '#979b89',
+      Roads: '#4a4e54',
+      RoadMarkings: '#e9e3d1',
+      Footpaths: '#b7ad9a',
+      Sidewalks: '#c9c1b1',
+      SchoolMarker: '#e63946'
+    };
+
+    const stage = document.getElementById('stage');
+    const loaderEl = document.getElementById('loader');
+    const loaderBox = document.getElementById('loaderBox');
+    const loaderTitle = document.getElementById('loaderTitle');
+    const loaderMessage = document.getElementById('loaderMessage');
+    const progressBar = document.getElementById('progressBar');
+    const statsEl = document.getElementById('stats');
+    const toastEl = document.getElementById('toast');
+    const needleEl = document.getElementById('compassNeedle');
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      logarithmicDepthBuffer: true,
+      powerPreference: 'high-performance'
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    stage.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(0x0d1318, 620, 1250);
+
+    const camera = new THREE.PerspectiveCamera(
+      42, window.innerWidth / window.innerHeight, 0.5, 2600
+    );
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.065;
+    controls.minDistance = 10;
+    controls.maxDistance = 1100;
+    controls.maxPolarAngle = Math.PI * 0.495;
+    controls.screenSpacePanning = false;
+
+    const hemisphere = new THREE.HemisphereLight(0xd7e4ef, 0x4a4134, 1.35);
+    scene.add(hemisphere);
+
+    const sun = new THREE.DirectionalLight(0xfff0d6, 2.55);
+    sun.position.set(-190, 280, 155);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -270;
+    sun.shadow.camera.right = 270;
+    sun.shadow.camera.top = 270;
+    sun.shadow.camera.bottom = -270;
+    sun.shadow.camera.near = 20;
+    sun.shadow.camera.far = 900;
+    sun.shadow.bias = -0.00035;
+    sun.shadow.normalBias = 0.025;
+    scene.add(sun);
+    scene.add(sun.target);
+
+    const fill = new THREE.DirectionalLight(0x93b1ca, 0.55);
+    fill.position.set(230, 150, -190);
+    scene.add(fill);
+
+    const grid = new THREE.GridHelper(820, 82, 0x40515c, 0x25313a);
+    grid.position.y = -2.0;
+    grid.material.transparent = true;
+    grid.material.opacity = 0.32;
+    grid.material.depthWrite = false;
+    scene.add(grid);
+
+    let model = null;
+    let bounds = null;
+    let span = 400;
+    let center = new THREE.Vector3(0, 8, 0);
+    let flight = null;
+    let activeView = 'overview';
+    let toastTimer = 0;
+
+    function smoothstep(t) {
+      return t * t * (3 - 2 * t);
+    }
+
+    function presetFor(name) {
+      const groundCenter = new THREE.Vector3(center.x, 0, center.z);
+      if (name === 'top') {
+        // Looking straight down: fit the square map inside the narrower axis.
+        const height = span * 1.55 / Math.min(1, camera.aspect);
+        return {
+          position: new THREE.Vector3(center.x, height, center.z + height * 0.002),
+          target: groundCenter
+        };
+      }
+      if (name === 'school') {
+        const target = new THREE.Vector3(28.4, 9.5, -3.7);
+        const offset = new THREE.Vector3(58, 43, 62);
+        offset.multiplyScalar(Math.max(1, Math.pow(0.95 / camera.aspect, 0.8)));
+        return {
+          position: target.clone().add(offset),
+          target
+        };
+      }
+      // Pull back on portrait / narrow windows so the whole map stays in frame.
+      const fit = Math.max(1, Math.pow(1.15 / camera.aspect, 0.9));
+      const distance = span * 1.75 * fit;
+      const direction = new THREE.Vector3(0.55, 0.62, 0.66).normalize();
+      const target = new THREE.Vector3(center.x, 8, center.z);
+      return {
+        position: target.clone().addScaledVector(direction, distance),
+        target
+      };
+    }
+
+    function flyTo(name, duration = 850) {
+      const preset = presetFor(name);
+      activeView = name;
+      document.querySelectorAll('[data-view]').forEach((button) => {
+        button.classList.toggle('active', button.dataset.view === name);
+      });
+      if (!model) return;
+      flight = {
+        start: performance.now(),
+        duration,
+        fromPosition: camera.position.clone(),
+        toPosition: preset.position,
+        fromTarget: controls.target.clone(),
+        toTarget: preset.target
+      };
+    }
+
+    function applyView(name) {
+      const preset = presetFor(name);
+      activeView = name;
+      camera.position.copy(preset.position);
+      controls.target.copy(preset.target);
+      const focusDistance = preset.position.distanceTo(preset.target);
+      scene.fog.near = focusDistance * 1.35;
+      scene.fog.far = focusDistance * 3.0;
+      controls.update();
+    }
+
+    function updateStats() {
+      if (!model) return;
+      let triangles = 0;
+      let meshes = 0;
+      model.traverse((object) => {
+        if (!object.isMesh) return;
+        meshes += 1;
+        const geometry = object.geometry;
+        if (geometry.index) {
+          triangles += geometry.index.count / 3;
+        } else if (geometry.attributes.position) {
+          triangles += geometry.attributes.position.count / 3;
+        }
+      });
+      const compact = new Intl.NumberFormat('en-GB', {
+        notation: 'compact', maximumFractionDigits: 1
+      }).format(triangles);
+      statsEl.textContent =
+        `${compact} triangles · ${meshes} layer meshes · 400 × 400 m`;
+    }
+
+    function isShown(object) {
+      let node = object;
+      while (node) {
+        if (!node.visible) return false;
+        node = node.parent;
+      }
+      return true;
+    }
+
+    function categoryOf(object) {
+      let node = object;
+      while (node && node !== model) {
+        if (LABELS[node.name]) return node.name;
+        node = node.parent;
+      }
+      return 'Model';
+    }
+
+    function showToast(text) {
+      toastEl.textContent = text;
+      toastEl.classList.add('visible');
+      window.clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => {
+        toastEl.classList.remove('visible');
+      }, 3400);
+    }
+
+    function buildLayerControls() {
+      const container = document.getElementById('layers');
+      container.innerHTML = '';
+      NODE_ORDER.forEach((name) => {
+        const object = model.getObjectByName(name);
+        if (!object) return;
+        const label = document.createElement('label');
+        label.className = 'layer';
+        label.title = `Show or hide ${LABELS[name]}`;
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = true;
+        input.addEventListener('change', () => {
+          object.visible = input.checked;
+        });
+        const dot = document.createElement('span');
+        dot.className = 'dot';
+        dot.style.background = SWATCH[name] || '#9aa8b2';
+        const text = document.createElement('span');
+        text.textContent = LABELS[name];
+        label.append(input, dot, text);
+        container.appendChild(label);
+      });
+    }
+
+    function configureMeshes() {
+      const castLayers = new Set(['Buildings', 'Trees', 'Sidewalks', 'SchoolMarker']);
+      const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+      model.traverse((object) => {
+        if (!object.isMesh) return;
+        const category = categoryOf(object);
+        object.castShadow = castLayers.has(category);
+        object.receiveShadow = true;
+        object.frustumCulled = true;
+
+        // Thin facade details (1-4 cm proud of walls) and large ground
+        // overlays are separated by only centimetres. Anisotropic filtering
+        // keeps their atlas textures from shimmering at grazing angles, while
+        // the logarithmic depth buffer keeps the sub-centimetre depth gaps
+        // resolvable when the camera is far away.
+        const materials = Array.isArray(object.material)
+          ? object.material
+          : [object.material];
+        for (const material of materials) {
+          if (!material) continue;
+          for (const key of [
+            'map',
+            'normalMap',
+            'roughnessMap',
+            'metalnessMap',
+            'emissiveMap',
+            'aoMap'
+          ]) {
+            const texture = material[key];
+            if (!texture || !texture.isTexture) continue;
+            texture.anisotropy = maxAnisotropy;
+            texture.generateMipmaps = true;
+            texture.minFilter = THREE.LinearMipmapLinearFilter;
+            texture.needsUpdate = true;
+          }
+          material.needsUpdate = true;
+        }
+      });
+    }
+
+    function onModelLoaded(gltf) {
+      model = gltf.scene;
+      model.name = 'TudorVianuMap';
+      scene.add(model);
+      configureMeshes();
+
+      bounds = new THREE.Box3().setFromObject(model);
+      const size = bounds.getSize(new THREE.Vector3());
+      center = bounds.getCenter(new THREE.Vector3());
+      span = Math.max(size.x, size.z, 40);
+      center.y = 8;
+
+      sun.target.position.set(center.x, 0, center.z);
+      sun.target.updateMatrixWorld();
+      const shadowSpan = Math.max(span * 0.72, 120);
+      sun.shadow.camera.left = -shadowSpan;
+      sun.shadow.camera.right = shadowSpan;
+      sun.shadow.camera.top = shadowSpan;
+      sun.shadow.camera.bottom = -shadowSpan;
+      sun.shadow.camera.updateProjectionMatrix();
+
+      const topPreset = presetFor('top');
+      const topDistance = topPreset.position.distanceTo(topPreset.target);
+      const overviewPreset = presetFor('overview');
+      const overviewDistance = overviewPreset.position.distanceTo(overviewPreset.target);
+      controls.maxDistance = Math.max(1100, topDistance, overviewDistance) * 1.35;
+      camera.far = Math.max(2600, controls.maxDistance * 2.2);
+      camera.updateProjectionMatrix();
+
+      buildLayerControls();
+      updateStats();
+      applyView('overview');
+      controls.saveState();
+
+      loaderEl.classList.add('hidden');
+      window.setTimeout(() => loaderEl.remove(), 400);
+    }
+
+    function showLoadError(message) {
+      loaderEl.classList.remove('hidden');
+      loaderBox.classList.add('error');
+      loaderTitle.textContent = 'Could not load the GLB';
+      loaderMessage.innerHTML = message;
+      progressBar.style.width = '0%';
+    }
+
+    if (window.location.protocol === 'file:') {
+      showLoadError(
+        'Browsers block loading local files from <code>file://</code>. ' +
+        'Start the tiny local server from the project folder and open ' +
+        '<code>http://127.0.0.1:8765/viewer/</code>:<br><br>' +
+        '<code>python view_model.py</code><br><br>' +
+        'Then reload this page.'
+      );
+    } else {
+      const loader = new GLTFLoader();
+      loader.load(
+        GLB_URL,
+        onModelLoaded,
+        (event) => {
+          if (event.total > 0) {
+            const percent = Math.min(100, (event.loaded / event.total) * 100);
+            progressBar.style.width = `${percent.toFixed(1)}%`;
+            loaderMessage.textContent =
+              `Fetching the GLB and its embedded procedural atlas… ${percent.toFixed(0)}%`;
+          } else if (event.loaded) {
+            const mb = (event.loaded / (1024 * 1024)).toFixed(1);
+            loaderMessage.textContent =
+              `Fetching the GLB and its embedded procedural atlas… ${mb} MiB`;
+          }
+        },
+        (error) => {
+          console.error(error);
+          showLoadError(
+            'The viewer could not fetch <code>../output/bucharest_tudor_vianu.glb</code>. ' +
+            'Make sure the model has been built (<code>python build_map.py</code>) ' +
+            'and that you opened the viewer through the local server ' +
+            '(<code>python view_model.py</code>).'
+          );
+        }
+      );
+    }
+
+    document.querySelectorAll('[data-view]').forEach((button) => {
+      button.addEventListener('click', () => flyTo(button.dataset.view));
+    });
+
+    const panelEl = document.getElementById('panel');
+    const panelToggle = document.getElementById('panelToggle');
+    function setPanelOpen(open) {
+      panelEl.classList.toggle('open', open);
+      panelToggle.textContent = open ? 'Close' : 'Controls';
+      panelToggle.setAttribute('aria-expanded', String(open));
+    }
+    panelToggle.addEventListener('click', () => {
+      setPanelOpen(!panelEl.classList.contains('open'));
+    });
+
+    document.getElementById('shadows').addEventListener('change', (event) => {
+      const enabled = event.target.checked;
+      renderer.shadowMap.enabled = enabled;
+      scene.traverse((object) => {
+        if (object.isMesh && object.material) {
+          const materials = Array.isArray(object.material) ? object.material : [object.material];
+          materials.forEach((material) => { material.needsUpdate = true; });
+        }
+      });
+    });
+
+    document.getElementById('grid').addEventListener('change', (event) => {
+      grid.visible = event.target.checked;
+    });
+
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let pointerDown = null;
+
+    renderer.domElement.addEventListener('pointerdown', (event) => {
+      pointerDown = { x: event.clientX, y: event.clientY };
+      if (flight) {
+        flight = null;
+        controls.enabled = true;
+      }
+    });
+
+    renderer.domElement.addEventListener('pointerup', (event) => {
+      if (!pointerDown || !model) {
+        pointerDown = null;
+        return;
+      }
+      const moved = Math.hypot(
+        event.clientX - pointerDown.x,
+        event.clientY - pointerDown.y
+      );
+      pointerDown = null;
+      if (moved > 5 || event.button !== 0) return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObject(model, true);
+      const hit = hits.find((candidate) => isShown(candidate.object));
+      if (!hit) return;
+      const category = categoryOf(hit.object);
+      const east = hit.point.x;
+      const north = -hit.point.z;
+      const height = Math.max(0, hit.point.y);
+      showToast(
+        `${LABELS[category] || category} · east ${east.toFixed(1)} m · ` +
+        `north ${north.toFixed(1)} m · height ${height.toFixed(1)} m`
+      );
+    });
+
+    renderer.domElement.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+    });
+
+    window.addEventListener('keydown', (event) => {
+      if (event.target.matches('input, button')) return;
+      if (event.key === '1') flyTo('overview');
+      if (event.key === '2') flyTo('top');
+      if (event.key === '3') flyTo('school');
+      if (event.key === 'Escape') setPanelOpen(false);
+    });
+
+    const northVector = new THREE.Vector3();
+    function updateCompass() {
+      northVector.set(0, 0, -1).applyQuaternion(camera.quaternion);
+      const angle = Math.atan2(northVector.x, northVector.y);
+      needleEl.style.transform = `rotate(${angle}rad)`;
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function animate(now) {
+      requestAnimationFrame(animate);
+
+      if (flight) {
+        const t = Math.min(1, (now - flight.start) / flight.duration);
+        const eased = smoothstep(t);
+        camera.position.lerpVectors(flight.fromPosition, flight.toPosition, eased);
+        controls.target.lerpVectors(flight.fromTarget, flight.toTarget, eased);
+        if (t >= 1) flight = null;
+      }
+
+      controls.update();
+      const viewDistance = camera.position.distanceTo(controls.target);
+      scene.fog.near = viewDistance * 1.35;
+      scene.fog.far = viewDistance * 3.0;
+      updateCompass();
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
