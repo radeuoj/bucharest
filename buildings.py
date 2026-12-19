@@ -174,7 +174,7 @@ def _build_roof(
     style_roof_h = style.roof_height_m
     if style_roof_h is None:
         style_roof_h = (
-            cfg.gabled_roof_height_m if desired == "gabled" else cfg.hipped_roof_height_m
+            cfg.gable_roof_height_m if desired == "gabled" else cfg.hipped_roof_height_m
         )
     # Keep a sensible wall below the roof even for low default heights.
     min_wall = min(cfg.min_wall_height_m, total_height * 0.55)

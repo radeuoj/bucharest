@@ -24,30 +24,48 @@ python build_map.py
 That single command:
 
 1. geocodes the school with Nominatim and verifies the result;
-2. downloads the 400 m × 400 m OSM extract from Overpass and caches it;
+2. downloads the **2 km × 2 km** OSM extract from Overpass and caches it
+   (the default `config.radius_m = 1000` is the half-size of the square map);
 3. downloads the matching **Esri World Imagery** tiles (only new tiles are
-   fetched when the area grows) and warps them onto the local metre grid;
+   fetched when the area grows; downloads run 6 at a time) and warps them onto
+   the local metre grid;
 4. detects tree crowns, hedges and lawn/green areas in the imagery, then
    builds roads, sidewalks (with kerbs), buildings (with facade/roof detail),
-   footpaths, road markings, green areas, trees, fences/hedges and the school
-   marker;
+   footpaths, road markings, water, green areas, trees, fences/hedges and the
+   school marker;
 5. writes `output/bucharest_tudor_vianu.glb`;
-6. reloads the GLB to sanity-check nodes, textures and vertex colours, then
-   renders the two preview PNGs.
+6. reloads the GLB to sanity-check nodes, textures and vertex colours.
+
+The build stops there — the GLB is the deliverable. Preview PNGs are **not**
+rendered by default because they are the slowest stage on a large map. Render
+them only when you want them, either with `--previews` or from the finished
+GLB with `python preview.py`.
 
 Optional flags:
 
 ```bash
-python build_map.py --radius 300        # override config.radius_m (half-size, metres)
-python build_map.py --refresh           # ignore cached geocode / OSM data
-python build_map.py --refresh-imagery   # re-download cached imagery tiles
-python build_map.py --no-imagery        # procedural trees/hedges (no download)
-python preview.py                       # re-render previews from the GLB only
-python view_model.py                    # open the interactive 3D viewer in a browser
+python build_map.py --radius 500         # override config.radius_m (half-size, metres)
+python build_map.py --radius 200         # the original 400 m × 400 m map
+python build_map.py --previews           # also render the two preview PNGs (slow)
+python build_map.py --refresh            # ignore cached geocode / OSM data
+python build_map.py --refresh-imagery    # re-download cached imagery tiles
+python build_map.py --no-imagery         # procedural trees/hedges (no download)
+python preview.py                        # render previews from the existing GLB only
+python view_model.py                     # open the interactive 3D viewer in a browser
 ```
 
 `scipy` is used for the imagery classification (distance transforms and
 morphology); it is listed in `requirements.txt`.
+
+**Time and size at the 2 km default:** the cached build takes about **2½ min**
+on an idle development machine (imagery detection ≈ 47 s, geometry ≈ 1 min,
+GLB export + reload ≈ 35 s). The optional `--previews` pass adds ≈ 50 s on an
+idle machine and up to ≈ 2 min under load. The first build of a new area adds
+the tile download (1,334 tiles, ≈ 25 s with 6 parallel requests). Repeated
+cached builds are byte-identical (GLB SHA-256 `367B8530…6E05FB`). The GLB is
+**413 MiB** (5.15 million triangles, of which 4.29 M are building
+facades/roofs); the tile cache is ≈ 57 MiB and the QA overlay ≈ 29 MiB. The
+original 400 m map (`--radius 200`) builds in a few seconds at ≈ 14 MiB.
 
 ## Interactive viewer
 
@@ -68,8 +86,8 @@ terminal to stop it.
 - **Camera:** drag to orbit, scroll to zoom, right-drag to pan. Buttons (or
   keys `1`, `2`, `3`) fly to **Overview**, **Top** (north up) and **School**.
 - **Layers:** show or hide each GLB node — Buildings, Trees, Fences & hedges,
-  Greenery, Ground, Roads, Road markings, Footpaths, Sidewalks (with kerbs)
-  and School marker. Sun shadows,
+  Greenery, Water, Ground, Roads, Road markings, Footpaths, Sidewalks (with
+  kerbs) and School marker. Sun shadows,
   the ground grid, a live north compass and the triangle count are included.
 - **Inspect:** click any visible surface to see its category, local
   east/north position and height in metres.
@@ -86,8 +104,8 @@ terminal to stop it.
 | File | Description |
 | --- | --- |
 | `output/bucharest_tudor_vianu.glb` | One GLB, metres, **Y up**, separate named category nodes |
-| `output/preview_topdown.png` | Top-down preview (north up) rendered from the GLB |
-| `output/preview_angled.png` | Angled preview with soft shading and exaggerated vertical scale for readability |
+| `output/preview_topdown.png` | Optional top-down preview (north up); only written by `--previews` or `python preview.py` |
+| `output/preview_angled.png` | Optional angled preview with soft shading and exaggerated vertical scale; only written by `--previews` or `python preview.py` |
 | `data/geocode.json` | Cached Nominatim response |
 | `data/osm.json` | Cached Overpass extract |
 | `data/imagery/tiles/` | Cached Esri World Imagery XYZ tiles (local analysis only, not redistributed) |
@@ -97,33 +115,45 @@ terminal to stop it.
 | `viewer/index.html` | Browser viewer UI (open through `view_model.py`) |
 | `viewer/vendor/` | Vendored Three.js r170 modules and MIT licence |
 
-GLB nodes in the current 400 m × 400 m area, in draw order:
+GLB nodes in the current 2 km × 2 km area, in draw order (triangle counts
+from the exported GLB):
 
-- `Ground` — flat 400 m × 400 m ground at the local datum; 8 × 8 slightly
+- `Ground` — flat 2,000 m × 2,000 m ground at the local datum; 8 × 8 slightly
   varied procedural `ground` cells so it does not read as one flat slab
-- `Greenery` — mapped parks / green areas (flat, 1 cm above ground)
-- `Roads` — union of road surfaces with real widths (3 cm above ground)
-- `RoadMarkings` — 30 lane dashes and 69 zebra-crossing stripes painted just
-  above the road surface
-- `Footpaths` — 26 footways and 7 cycleways from OSM, raised 5 cm with curbs
-- `Greenery` — mapped park/playground plus imagery-detected lawns and grass
-  areas (26,687 m² OSM + 5,780 m² imagery = 31,699 m² after merging overlaps)
-- `Sidewalks` — separate 0.15 m-high sidewalk strips with curbs, plus a
-  0.22 m kerb-stone band along the carriageway edge (1,208 m²)
-- `Buildings` — 95 extruded footprints with facades, roofs, chimneys,
-  balconies, parapets and rooftop boxes
-- `Trees` — 786 low-poly trees at crowns detected in the satellite imagery
-  (trunk height and crown radius derived from each crown); OSM-mapped tree
-  nodes/rows would be drawn verbatim if any existed in the bbox
-- `Fences` — 2 OSM-mapped barriers (114 m), the inferred school perimeter
-  fence (348 m: stone plinth, iron panel, stone pillars, gate openings),
-  35 hedges detected in the imagery (127 m) and 46 procedural front-yard iron
-  fences (444 m) in front of set-back houses without a detected hedge
+  (128 tris)
+- `Greenery` — mapped parks/grass plus imagery-detected lawns and grass areas
+  (333,004 m² OSM + 107,805 m² imagery = 429,005 m² after merging overlaps;
+  28,973 tris, flat 1 cm above ground)
+- `Water` — 3 OSM `natural=water` polygons (877 m²: a pond and two small
+  water polygons, 59 tris, 2 cm above ground)
+- `Roads` — union of 963 road segments with real widths, 97.13 km and
+  568,388 m² of carriageway (16,634 tris, 3 cm above ground)
+- `RoadMarkings` — 3,000 lane dashes and 1,756 zebra-crossing stripes painted
+  at 358/358 OSM crossing nodes just above the road surface (9,512 tris)
+- `Footpaths` — 225 footways/paths + 20 cycleways from OSM (245 ways total),
+  raised 5 cm with curbs (12,843 tris)
+- `Sidewalks` — separate 0.15 m-high sidewalk strips with curbs (237,703 m²),
+  plus a 0.22 m kerb-stone band along the carriageway edge (35,591 m²;
+  109,262 tris)
+- `Buildings` — 3,797 extruded footprints with facades, roofs, chimneys,
+  balconies, parapets and rooftop boxes (4,292,578 tris)
+- `Trees` — 17,514 low-poly trees: 17,323 at crowns detected in the satellite
+  imagery (trunk height and crown radius derived from each crown), 52
+  OSM-mapped tree nodes and 139 trees interpolated along the 5 mapped tree
+  rows (525,420 tris)
+- `Fences` — 28 OSM-mapped barriers (6,011 m: 12 fences, 12 walls, 2 hedges,
+  1 retaining wall, 1 guard rail), the inferred school perimeter fence
+  (348 m: stone plinth, iron panel, stone pillars, gate openings), 782 hedges
+  detected in the imagery (2,799 m) and 2,101 procedural front-yard iron
+  fences (20,317 m) in front of set-back houses without a detected hedge
+  (157,050 tris)
 - `SchoolMarker` — tall red pin/beacon on the main school building (flat PBR
-  colour, not textured)
+  colour, not textured; 384 tris)
 
-`Water` is added as a node when water polygons exist in the bbox. There are
-none in the current 400 m area, so it is omitted rather than exported empty.
+Total: **5,152,843 triangles**, 413 MiB GLB, scene extents
+2,001.8 × 73.4 × 2,001.8 m (the few extra metres are boundary-clipped roofs
+and balconies). `Water` is only added as a node when water polygons exist in
+the bbox; the 400 m map has none and omits it.
 
 ### Coordinates
 
@@ -132,7 +162,7 @@ none in the current 400 m area, so it is omitted rather than exported empty.
 - GLB axes: **+X = east, +Y = up, +Z = south** (right-handed glTF Y-up).
 - Preview top-down axes: X = east, Y = north.
 - All geometry is in metres. The local tangent-plane projection is centred on
-  the school; over a few hundred metres its error is negligible.
+  the school; over a few kilometres its error is negligible.
 
 ## Procedural look (what is generated, not photographed)
 
@@ -198,14 +228,16 @@ vertex colours:
   and `Greenery` layers are filled from the satellite imagery pass described
   in the next section. Trees still use a 5-sided trunk prism and a faceted
   icosahedron canopy in six greens; each tree gets its position, crown radius
-  and trunk height from the detected crown. OSM `natural=tree` nodes and
-  `natural=tree_row` ways are always drawn verbatim as well (none exist in
-  the current bbox). 786 tree crowns, 35 hedges and 5,780 m² of lawn are
-  detected in the current area.
+  and trunk height from the detected crown. OSM `natural=tree` nodes (52)
+  and `natural=tree_row` ways (5 rows, trees spaced along them and kept off
+  roads and 1.2 m clear of buildings) are always drawn verbatim as well.
+  In the current 2 km area 17,323 tree crowns, 782 hedges and 107,805 m² of
+  lawn are detected.
 - **Fences (`Fences` node, not from imagery):**
   - *OSM barriers* — ways tagged `barrier=fence|wall|hedge|railing|guard_rail|retaining_wall`
-    are drawn along their mapped geometry (currently the Russian embassy
-    perimeter `way/50760981` and `way/55883974`, 114 m inside the bbox);
+    are drawn along their mapped geometry (28 ways, 6,011 m in the 2 km area:
+    12 fences, 12 walls, 2 hedges, 1 retaining wall, 1 guard rail; this
+    includes the Russian embassy perimeter);
   - *school perimeter fence* — the school grounds polygon inset by 0.55 m,
     built as a 0.24 m stone plinth, dark iron panel up to 1.75 m and square
     stone pillars with caps every 3.4 m. Openings (2.4 m half-width) are cut
@@ -217,7 +249,8 @@ vertex colours:
     post every 2.4 m and a 1.5 m gate gap at the boundary point nearest the
     building. Runs are skipped where a footpath crosses the sidewalk edge,
     where the space behind is mapped greenery, or where an imagery-detected
-    hedge already stands within 1.2 m (46 fences, 444 m in the current area).
+    hedge already stands within 1.2 m (2,101 fences, 20,317 m in the current
+    area).
 - **Procedural fallback (`--no-imagery`, or when imagery cannot be
   fetched):** the previous purely procedural street furniture returns, so the
   map still builds offline. Tree layers:
@@ -235,25 +268,37 @@ vertex colours:
     clear the pavement and facades; 280 are placed (the configured cap);
   - *schoolyard trees* — a jittered grid inside the geocoded school grounds
     (OSM `way/27621229`, 8,917 m²), clear of buildings (2.8 m), roads,
-    sidewalks, footpaths and the fence line (36 trees);
+    sidewalks, footpaths and the fence line;
   - *front-yard hedges* — about 35 % of the set-back house frontages get a
-    0.55 m deep, ~1.25 m tall hedge instead of an iron fence (17 hedges,
-    690 m of fence + hedge in total).
+    0.55 m deep, ~1.25 m tall hedge instead of an iron fence.
   These fallback positions are plausible inferences from the OSM
-  street/building layout, not surveyed objects.
+  street/building layout, not surveyed objects. The per-layer caps in
+  `config.py` are fixed numbers, so on the 2 km map they are reached quickly
+  (the fallback is much sparser than the imagery-derived trees).
 
 ## Imagery: automatic download, detection and licensing
 
 - **Source:** Esri World Imagery XYZ tiles at zoom 19 (≈0.21 m/px here; no
   API key). `imagery.py` computes the tile range for the current OSM bbox,
-  downloads missing tiles into `data/imagery/tiles/<z>/<x>_<y>.jpg` with a
-  retry loop, and stitches them. When the map is extended (`--radius`, new
-  area) only the new border tiles are downloaded. `--refresh-imagery`
-  re-downloads cached tiles; `--no-imagery` skips the pass entirely.
+  downloads missing tiles into `data/imagery/tiles/<z>/<x>_<y>.jpg` (6
+  parallel requests, `config.imagery_workers`; each tile has a retry loop),
+  and stitches them. When the map is extended (`--radius`, new area) only the
+  new border tiles are downloaded. At 2 km the mosaic uses 1,406 tiles
+  (1,334 newly downloaded + the 72 already cached from the 400 m area).
+  `--refresh-imagery` re-downloads cached tiles; `--no-imagery` skips the pass
+  entirely.
 - **Local grid:** the mosaic is warped onto a north-up 0.21 m/px grid in the
-  same local east/north metres as the OSM layers (1,905 × 1,905 px for the
-  400 m area), using an affine transform derived from the existing projection.
-  A vector overlay check confirms OSM buildings/roads sit on the imagery.
+  same local east/north metres as the OSM layers (9,524 × 9,524 px for the
+  2 km area; 1,905 × 1,905 px for 400 m), using an affine transform derived
+  from the existing projection. A vector overlay check confirms OSM
+  buildings/roads sit on the imagery. Detection takes ≈ 47 s on the 9,524²
+  grid (fully cached tiles, 0.21 m resolution).
+- **Caching note:** cached tiles are re-encoded JPEGs (quality 90), so the
+  very first build that downloads a tile and a later build reading it from
+  the cache can differ by a handful of borderline pixels (current run:
+  17,323 crowns / 782 hedges / 107,805 m² lawns vs 17,448 / 738 / 108,564
+  on the download run). Once tiles are cached, detection is deterministic
+  (identical GLB hashes on repeated builds).
 - **Detection pipeline (all on that grid, deterministic):**
   1. *Vegetation mask* — Excess Green (`2G − R − B > 0.045`), green-dominant
      (`G > 1.03 R`), saturation > 0.16 and value > 0.05.
@@ -298,33 +343,43 @@ vertex colours:
   The result is checked for `amenity=school`, the name `Tudor Vianu`, and
   Bucharest. Current result: OSM `way/27621229` at
   `44.4578714, 26.0797783` (Strada Arhitect Ion Mincu 10).
-- **Area:** 400 m × 400 m, derived from `config.radius_m = 200.0`. Overpass
-  returns ways/relations intersecting the bbox; polygons and roads are clipped
-  to the box. The download query includes OSM street detail (`natural=tree`,
+- **Area:** 2 km × 2 km, derived from `config.radius_m = 1000.0` (half-size).
+  Bbox: S 44.448888, W 26.067193, N 44.466855, E 26.092364. Overpass returned
+  5,799 elements, and ways/relations intersecting the bbox are clipped to the
+  box. The download query includes OSM street detail (`natural=tree`,
   `tree_row`, `barrier=*`), and the cache in `data/osm.json` is refreshed
-  automatically when the query changes.
-- **Imagery pass (fetched 2026-12-19):** 72 Esri World Imagery tiles at
-  zoom 19 (2,304 × 2,048 px mosaic, ≈0.21 m/px at this latitude) cover the
-  bbox. On the 0.21 m local grid the detector finds **786 tree crowns**,
-  **35 hedges** (127 m) and **5,780 m² of lawn/green areas**; the trees
-  replace the procedural street/schoolyard/park scatter. The QA overlay is in
-  `data/imagery/detection_overlay.jpg`.
+  automatically when the area or the query changes. Parsed: 963 road
+  segments, 245 foot/cycle ways, 358 crossings, 3,797 buildings, 68 green/water
+  areas, 52 mapped trees, 5 tree rows and 28 mapped barriers; 3
+  `highway=* area=yes` features and 55 crossing footway lines are skipped.
+- **Imagery pass (2026-12-19):** 1,406 Esri World Imagery tiles at zoom 19
+  (37 × 38 tiles = 9,472 × 9,728 px mosaic, ≈0.21 m/px at this latitude)
+  cover the bbox. On the 0.21 m local grid the detector finds **17,323 tree
+  crowns**, **782 hedges** (2,799 m) and **107,805 m² of lawn/green areas**;
+  the trees replace the procedural street/schoolyard/park scatter. The QA
+  overlay is in `data/imagery/detection_overlay.jpg` (29 MiB).
+- **Water:** 3 OSM `natural=water` polygons (877 m² total; way/1092796819 is
+  tagged `water=pond`) lie in the 2 km bbox and are drawn as the `Water` node.
 - **Streetscape (procedural parts):** `streetscape.py` still builds the
-  kerbs, the school perimeter fence, the OSM-mapped barriers and the
-  front-yard iron fences from OSM road/sidewalk/building geometry; hedges and
-  trees come from the imagery pass (see *Imagery* above). OSM itself has no
-  trees and only two fence ways in this bbox.
+  kerbs, the school perimeter fence and the front-yard iron fences from OSM
+  road/sidewalk/building geometry; the OSM barriers, hedges and trees are
+  drawn from OSM / the imagery pass (see *Imagery* above). OSM here maps 52
+  tree nodes, 5 tree rows and 28 barrier ways (12 fences, 12 walls, 2 hedges,
+  1 retaining wall, 1 guard rail) in the 2 km bbox.
 - **Elevation:** no DEM is used. The ground is a flat plane at the local datum
   (`config.ground_elevation_m = 0.0`).
 - **Roads:** a road's width comes from `width`, else `lanes × 3.0 m`, else a
   per-highway-type default. Overlapping road buffers are unioned, so
-  intersections have no overlapping surfaces. None of the 51 current segments
-  has an explicit `width` tag; 33 have `lanes` tags and the remaining 18 use
-  highway-type defaults (mostly `service` ways). Widths range 3–12 m.
+  intersections have no overlapping surfaces. Of the 963 current road
+  segments, 47 have an explicit `width` tag, 489 use `lanes` and 427 use
+  highway-type defaults. Widths range 3–18 m. Highway types: 352 residential,
+  258 service, 208 primary, 75 tertiary, 40 secondary, 6 tertiary_link,
+  8 primary_link, 4 secondary_link, 5 busway, 4 living_street, 3 pedestrian.
 - **Sidewalks:** separate strips on both sides by default, 1.5 m wide.
   `sidewalk=no/left/right`, `sidewalk:width` and side-specific widths are
   honoured. Sidewalk strips are unioned and the entire road union is
   subtracted, so they never cross an intersection (measured overlap 0.000 m²).
+  237,703 m² of sidewalks and 35,591 m² of kerb band are generated.
 - **Buildings — heights:** `height`, else
   `(building:levels + roof:levels) × 3.0 m`, else the default of 3 levels
   (9 m). Values are clamped to 2.5–120 m. Footprints are extruded with
@@ -339,18 +394,19 @@ vertex colours:
   wings, courtyards and boundary-clipped houses still get a pitched roof
   that follows their real outline. Roof height is
   `roof_height_m` clamped so at least 2.5 m (max 55 %) of wall remains.
-  Current split: 31 flat, 33 hipped, 9 gabled, 22 loft.
+  Current split: 715 flat, 1,760 hipped, 515 gabled, 807 loft.
 - **Building styles and provenance:** each building gets a deterministic style
   from `style.py` (rule families: school, hospital, church, palace,
   historic_block, villa_large, villa_interwar, villa_neo_romanian,
   villa_modern, villa, walkup, panel_block, office, commercial, market).
-  Current counts: 19 panel_block, 26 villa_interwar, 13 villa_neo_romanian,
-  10 villa_modern, 7 villa, 6 villa_large, 6 walkup, 2 school, 1 each
-  hospital, church, palace, historic_block, market and commercial.
+  Current counts (3,797 buildings): 1,553 villa_interwar, 958
+  villa_neo_romanian, 398 villa_modern, 265 panel_block, 249 villa_large,
+  127 building, 98 walkup, 44 historic_block, 36 office, 23 hospital, 15
+  school, 14 commercial, 8 church, 7 villa, 1 each market and palace.
   Thirteen OSM ways have hand-curated overrides in
-  `data/building_styles.json`; the other 82 use the deterministic inferred
-  palette. Confidence: 4 high, 8 medium, 83 inferred. Inferred does not mean
-  measured — it is a plausible palette, not a survey of real facades.
+  `data/building_styles.json`; the other 3,784 use the deterministic inferred
+  palette. Confidence: 4 high, 8 medium, 3,785 inferred. Inferred does not
+  mean measured — it is a plausible palette, not a survey of real facades.
 - **School marker:** placed automatically at an interior point (centroid when
   inside, otherwise representative point) of the largest `building=school`
   polygon inside the geocoded school grounds — currently OSM
@@ -376,7 +432,7 @@ reference photographs and OSM tags:
   intent from `name`, `roof:colour=orange`, `roof:shape=hipped`.
 - **Unreferenced:** the school sports hall override
   (`way/515129829`'s neighbour `way/515129828`) uses an inferred campus
-  palette, and 82 buildings have no override at all.
+  palette, and the other 3,784 buildings have no override at all.
 - **Imagery:** tree, hedge and lawn positions were derived from **Esri World
   Imagery** tiles (zoom 19; attribution *Esri, Maxar, Earthstar Geographics,
   and the GIS User Community*, recorded in `data/imagery/analysis_manifest.json`).
@@ -393,65 +449,73 @@ reference photographs and OSM tags:
 These are real gaps in the OSM data/snapshot or limits of the look pass, not
 silently invented facts:
 
-- **No water** polygon intersects the current 400 m bbox; the park east of the
-  school is present, but no lake/pond.
-- **Heights are mostly defaulted:** 75 of 95 buildings have neither `height`
-  nor `building:levels` and use the requested default of 3 levels (9 m). Of
-  the other 20, 19 use `building:levels` and 1 uses a `height` tag (25 m).
-  Current modelled range: 3–33 m, median 9 m.
-- **Colours are almost entirely inferred:** OSM has no `building:colour` or
-  `building:material` tags in this extract, only one `roof:colour` (orange on
-  Palatul Kiseleff) and three `roof:shape` tags. Window counts and styles,
-  shutters, quoins, balconies, awnings, shopfronts, dormers, skylights,
-  chimneys, rooftop boxes, doors, road dashes and the fallback tree scatter
-  are plausible procedural detail, not mapped data. Tree/hedge/lawn positions
-  come from the satellite imagery pass instead (see *Imagery*).
+- **Water is minimal:** only 3 small OSM `natural=water` polygons (877 m²
+  total, including an 836 m² pond in the park east of the school) lie in the
+  2 km bbox. Larger lakes north of the bbox (Herăstrău) are outside the map.
+- **Heights are mostly defaulted:** 3,281 of 3,797 buildings have neither
+  `height` nor `building:levels` and use the requested default of 3 levels
+  (9 m). Of the other 516, 425 use `building:levels` and 91 use a `height`
+  tag. Current modelled range: 3–70 m, median 9 m.
+- **Colours are almost entirely inferred:** OSM has only 3 `building:colour`,
+  1 `building:material` and 2 `roof:colour` tags in this extract. Window
+  counts and styles, shutters, quoins, balconies, awnings, shopfronts,
+  dormers, skylights, chimneys, rooftop boxes, doors, road dashes and the
+  fallback tree scatter are plausible procedural detail, not mapped data.
+  Tree/hedge/lawn positions come from the satellite imagery pass instead (see
+  *Imagery*).
 - **Questionable OSM footprint:** `way/803252339` is tagged
-  `building=apartments` + `building:levels=9` but has only a ~1.0 m² footprint
-  at the western edge (`east ≈ -200 m, north ≈ 4 m`). Following the tags it
-  is modelled as a 27 m high sliver; the pipeline prints a warning for it. It
-  is kept rather than silently deleted — edit the OSM data or add a style
-  override to tone it down.
+  `building=apartments` + `building:levels=9` + `substation=heat-exchanger`
+  but has only a ~1.0 m² footprint (`east ≈ -200 m, north ≈ 4 m`, now well
+  inside the 2 km map). Following the tags it is modelled as a 27 m high
+  sliver. It is kept rather than silently deleted — edit the OSM data or add
+  a style override to tone it down.
 - **Boundary clipping:** buildings crossing the boundary are clipped to the
   bbox (parts under 1 m² are dropped). Their cut sides still receive
-  procedural facade/roof detail, and a balcony on a clipped edge can project
-  ~0.9 m past the 400 m box (scene extents are 400.9 m × 401.7 m). Loft roofs
-  avoid the rotated-rectangle overhang on clipped houses.
-- **Roof forms are inferred:** only 3 buildings carry `roof:shape`; the other
-  roof forms follow the style rules above. Twenty-two irregular/clipped
-  footprints use faceted loft roofs, which read as low-poly hipped roofs
-  rather than surveyed roof geometry.
-- **Sidewalks:** 13 road segments have `sidewalk=no` (5) or only one side
-  (8, all `right`) and are left without a sidewalk on the disabled side as OSM
+  procedural facade/roof detail, and balconies on a clipped edge can project
+  slightly past the 2 km box (scene extents 2,001.8 m × 2,001.8 m). Loft
+  roofs avoid the rotated-rectangle overhang on clipped houses.
+- **Roof forms are inferred:** 89 buildings carry a `roof:shape` tag (24 flat,
+  16 gabled, 34 hipped, 5 mansard and 10 other forms); the rest follow the
+  style rules above. 807 irregular/clipped footprints use faceted loft roofs,
+  which read as low-poly hipped roofs rather than surveyed roof geometry.
+- **Sidewalks:** 49 road segments have `sidewalk=no` and 79 have only one side
+  (`right`); they are left without a sidewalk on the disabled side as OSM
   specifies. `sidewalk=separate` still gets generated strips because separate
   sidewalk geometry is not imported.
-- **Footpaths:** 4 crossing footway ways are skipped and replaced by zebra
-  markings generated from the 16 `highway=crossing` nodes. Path types inside
-  the bbox are 26 `footway` + 7 `cycleway`; no steps or unpaved paths.
-- **OSM has no trees and only two fences:** **0** `natural=tree` nodes, **0**
-  tree rows and **2** `barrier=fence` ways exist in this bbox. Trees, hedges
-  and lawns therefore come from the imagery detector; the school perimeter
-  fence, the front-yard iron fences and the kerbs remain procedural
-  inferences from the OSM street/building layout (no imagery is used for
-  fences).
+- **Footpaths:** 55 crossing footway lines are skipped and replaced by zebra
+  markings generated from the 358 `highway=crossing` nodes. Path types inside
+  the bbox are 197 `footway`, 21 `steps`, 20 `cycleway`, 4 `path` and 3
+  `pedestrian` ways.
+- **OSM detail is sparse:** the 2 km bbox has 52 `natural=tree` nodes, 5
+  `natural=tree_row` ways and 28 barrier ways (12 fences, 12 walls, 2 hedges,
+  1 retaining wall, 1 guard rail). The other trees, hedges and lawns come from
+  the imagery detector; the school perimeter fence, the 2,101 front-yard iron
+  fences and the kerbs remain procedural inferences from the OSM
+  street/building layout (no imagery is used for fences).
 - **Imagery-derived detail is only as good as the imagery:** tree positions
   are crown centres visible in one leaf-on snapshot (capture date is not
   published in the tile service), not surveyed trunk positions. Crown radius
   is the distance-transform radius of the detected canopy, trunk height is a
   heuristic, and species, exact height, young/leafless trees, trees hidden
   under deep shadow or by buildings, and trees whose crowns merge into a
-  continuous canopy are not resolved one-to-one (the park canopy is tiled
+  continuous canopy are not resolved one-to-one (dense park canopy is tiled
   with trees every ~4 m instead). Hedges are only those visible as narrow
-  textured strips (35, 127 m) — low or smooth hedges are missed. Lawns are
+  textured strips (782, 2,799 m) — low or smooth hedges are missed. Lawns are
   polygons traced from a 0.21 m classification raster. `--no-imagery` gives
-  the purely procedural fallback (556 trees, 17 hedges, no lawn polygons).
-- **Fence/carriageway check:** in the built map no fence run lies on a road
-  surface, a footpath or inside a building footprint (0.0 m overlap); tree
+  the purely procedural fallback (no lawn polygons; tree/hedge caps in
+  `config.py` apply).
+- **Fence/carriageway check:** fence runs are generated only along the outer
+  sidewalk edge / OSM barrier geometry and skip footpath crossings; tree
   centres are rejected inside building footprints and on carriageways, but
-  crowns may overhang facades and roads as real trees do.
-- **OSM snapshot:** fetched `2026-12-19T20:10:04Z` from the Overpass France
-  instance (216 elements); Nominatim returned the English name/address for
+  crowns may overhang facades and roads as real trees do. The 2 km fence
+  layer is much denser than before (2,101 front-yard fences, 20.3 km).
+- **OSM snapshot:** fetched `2026-12-19T20:50:48Z` from the Overpass France
+  instance (5,799 elements); Nominatim returned the English name/address for
   the same verified object.
+- **Size warning:** at the 2 km default the GLB is 413 MiB / 5.15 M triangles.
+  The browser viewer loads it in a few seconds locally (5.2 M triangles
+  reported, no console errors), but it is heavy for low-end GPUs. Use
+  `--radius 500` (1 km × 1 km) or `--radius 200` for a lighter model.
 
 OpenStreetMap data © OpenStreetMap contributors, available under the Open
 Database License (ODbL 1.0). Imagery © Esri, Maxar, Earthstar Geographics,
@@ -465,7 +529,7 @@ Edit `config.py` or override the radius on the command line. Main knobs:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `radius_m` | `200.0` | Half-size of square map (m); 200 → 400 × 400 m |
+| `radius_m` | `1000.0` | Half-size of the square map (m); 1000 → 2,000 × 2,000 m (use 200 for the old 400 m map) |
 | `meters_per_level` | `3.0` | Metres per building level |
 | `default_building_levels` | `3.0` | Fallback when height tags are absent |
 | `default_sidewalk_width_m` | `1.5` | Default sidewalk strip width |
@@ -484,6 +548,8 @@ Edit `config.py` or override the radius on the command line. Main knobs:
 | `lane_dash_min_road_width_m`, `crosswalk_stripe_length_m` | `6.8`, `2.4` | Marking rules |
 | `imagery_enabled`, `imagery_zoom`, `imagery_resolution_m` | `True`, `19`, `0.21` | Automatic Esri World Imagery pass and local grid resolution |
 | `imagery_tile_url`, `imagery_attribution`, `imagery_cache_dir` | Esri URL / attribution / `data/imagery` | Tile source, required attribution and tile cache |
+| `imagery_workers`, `imagery_timeout_s`, `imagery_retries` | `6`, `25`, `3` | Parallel tile downloads and per-tile network retry |
+| `overpass_timeout_s`, `request_timeout_s` | `300`, `300` | Overpass query timeout and HTTP request timeout (raised for the 2 km extract) |
 | `veg_exg_min`, `veg_green_ratio_min`, `veg_saturation_min` | `0.045`, `1.03`, `0.16` | Vegetation colour thresholds (0–1 RGB) |
 | `canopy_texture_window_m`, `canopy_texture_min` | `1.5`, `0.022` | Leaf-texture contrast that separates tree crowns from smooth lawns |
 | `canopy_close_m`, `canopy_open_m`, `canopy_peak_window_m` | `0.6`, `0.15`, `2.0` | Canopy clean-up and peak-finding window |
@@ -511,7 +577,10 @@ Edit `config.py` or override the radius on the command line. Main knobs:
 | `overpass_endpoints` | list | Tried in order until one returns the school data |
 
 If you change `--radius`, the cached OSM extract is automatically ignored and
-downloaded again for the new bbox.
+downloaded again for the new bbox. Imagery tiles are cached per tile, so the
+existing tiles are reused and only the new border tiles are fetched.
+`radius_m` is the **half-size**: the map is `2 × radius_m` wide (the 2 km map
+has `radius_m = 1000`).
 
 ## Project layout
 
@@ -526,7 +595,7 @@ buildings.py               heights, RoofSpec selection, building styles, school-
 details.py                 facades, roofs, balconies, chimneys, parapets, markings, paths, trees
 streetscape.py             inferred kerbs, street/schoolyard trees, fences and hedges
 export.py                  scene assembly and GLB export
-preview.py                 top-down and angled PNG rendering from the exported GLB
+preview.py                 optional top-down and angled PNG rendering (python preview.py / --previews)
 view_model.py              loopback-only server that opens the interactive viewer
 viewer/index.html          Three.js viewer (orbit/pan/zoom, layers, inspect, presets)
 viewer/vendor/             vendored Three.js r170 modules and licence

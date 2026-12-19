@@ -12,7 +12,7 @@ from typing import Iterable, Sequence
 
 import numpy as np
 import trimesh
-from shapely import constrained_delaunay_triangles
+from shapely import constrained_delaunay_triangles, prepare
 from shapely.geometry import MultiPolygon, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.geometry.polygon import orient
@@ -126,6 +126,10 @@ def triangulate_geometry(geom: BaseGeometry) -> list[np.ndarray]:
     triangles: list[np.ndarray] = []
     for polygon in iter_polygons(geom):
         polygon = orient(polygon, sign=1.0)
+        # Prepared geometry makes the per-triangle containment check fast;
+        # an unprepared covers()/buffer() per triangle is O(n^2) on large
+        # polygons and grid unions with thousands of vertices.
+        prepare(polygon)
         try:
             result = constrained_delaunay_triangles(polygon)
         except Exception:
@@ -143,7 +147,7 @@ def triangulate_geometry(geom: BaseGeometry) -> list[np.ndarray]:
             if _signed_area(triangle) < 0:
                 triangle = triangle[[0, 2, 1]]
             centroid = Point(float(triangle[:, 0].mean()), float(triangle[:, 1].mean()))
-            if polygon.buffer(1e-6).covers(centroid):
+            if polygon.covers(centroid):
                 triangles.append(triangle)
     return triangles
 

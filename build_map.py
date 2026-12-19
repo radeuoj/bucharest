@@ -1,9 +1,13 @@
-"""Build the static Tudor Vianu school-area map (GLB + preview PNGs).
+"""Build the static Tudor Vianu school-area map (Y-up GLB).
 
 Usage:
     python build_map.py
-    python build_map.py --radius 300
+    python build_map.py --radius 500
     python build_map.py --refresh
+    python build_map.py --previews      # also render the two preview PNGs
+
+Preview PNGs are NOT rendered by default (they are slow on large maps).
+Run `python preview.py` afterwards, or pass `--previews`, to render them.
 """
 
 from __future__ import annotations
@@ -16,11 +20,10 @@ from buildings import build_buildings, find_school_marker
 from config import Config
 from export import build_scene, export_glb
 from fetch import load_area_data
-from preview import render_previews
 from roads import build_road_network
 
 
-def run(cfg: Config, refresh: bool = False) -> None:
+def run(cfg: Config, refresh: bool = False, previews: bool = False) -> None:
     cfg.ensure_dirs()
     print("=" * 72)
     print("Bucharest static map - Tudor Vianu school area")
@@ -84,8 +87,12 @@ def run(cfg: Config, refresh: bool = False) -> None:
         f"{bounds[1][2] - bounds[0][2]:.1f}"
     )
 
-    # 5. Preview PNGs rendered from the exported GLB.
-    render_previews(cfg.glb_path, cfg.output_dir, cfg)
+    # 5. Optional preview PNGs rendered from the exported GLB.  Off by default:
+    #    on a 2 km map this is the slowest stage and the GLB is the deliverable.
+    if previews:
+        from preview import render_previews
+
+        render_previews(cfg.glb_path, cfg.output_dir, cfg)
 
     print("=" * 72)
     print(
@@ -94,8 +101,12 @@ def run(cfg: Config, refresh: bool = False) -> None:
         f"{len(data.crossings)} crossings, {len(data.areas)} green/water areas"
     )
     print(f"GLB: {cfg.glb_path}")
-    print(f"Previews: {cfg.output_dir / 'preview_topdown.png'}, "
-          f"{cfg.output_dir / 'preview_angled.png'}")
+    if previews:
+        print(f"Previews: {cfg.output_dir / 'preview_topdown.png'}, "
+              f"{cfg.output_dir / 'preview_angled.png'}")
+    else:
+        print("Previews: skipped (pass --previews or run `python preview.py` "
+              "to render preview PNGs)")
 
 
 def main() -> None:
@@ -104,7 +115,7 @@ def main() -> None:
         "--radius",
         type=float,
         default=None,
-        help="Half-size of the square map in metres (default: config.radius_m = 200)",
+        help="Half-size of the square map in metres (default: config.radius_m = 1000, i.e. 2 km x 2 km)",
     )
     parser.add_argument(
         "--refresh",
@@ -121,6 +132,12 @@ def main() -> None:
         action="store_true",
         help="Re-download satellite tiles even if they are cached",
     )
+    parser.add_argument(
+        "--previews",
+        action="store_true",
+        help="Also render preview_topdown.png and preview_angled.png from the GLB "
+        "(slow on large maps; skipped by default)",
+    )
     args = parser.parse_args()
 
     cfg = Config()
@@ -132,7 +149,7 @@ def main() -> None:
         cfg.imagery_enabled = False
     if args.refresh_imagery:
         cfg.imagery_refresh = True
-    run(cfg, refresh=args.refresh)
+    run(cfg, refresh=args.refresh, previews=args.previews)
 
 
 if __name__ == "__main__":

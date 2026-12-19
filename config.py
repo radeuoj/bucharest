@@ -19,9 +19,10 @@ class Config:
     )
     user_agent: str = "bucharest-static-map/0.1 (local OSM map generator)"
 
-    # Radius of the square map.  The requested area is 400 m x 400 m, so the
-    # half-size is 200 m.  Change this (or pass --radius) to enlarge it.
-    radius_m: float = 200.0
+    # Half-size (radius) of the square map in metres.  The map covers
+    # 2 * radius_m on each side (2 km x 2 km here).  Change this or pass
+    # --radius on the command line to enlarge/shrink it.
+    radius_m: float = 1000.0
 
     # --- Files -------------------------------------------------------------
     data_dir: Path = ROOT / "data"
@@ -37,8 +38,8 @@ class Config:
         "https://overpass.kumi.systems/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
     )
-    overpass_timeout_s: int = 180
-    request_timeout_s: int = 180
+    overpass_timeout_s: int = 300
+    request_timeout_s: int = 300
 
     # --- Ground / elevation ------------------------------------------------
     # No DEM is used yet.  Bucharest is nearly flat; this is the local datum.
@@ -246,6 +247,8 @@ class Config:
     imagery_resolution_m: float = 0.21
     imagery_timeout_s: int = 25
     imagery_retries: int = 3
+    # Parallel tile downloads (kept modest to be polite to the tile server).
+    imagery_workers: int = 6
     imagery_refresh: bool = False
     # Vegetation classification (RGB channels scaled to 0..1).
     veg_exg_min: float = 0.045

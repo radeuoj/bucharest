@@ -17,7 +17,9 @@ from __future__ import annotations
 import io
 import json
 import math
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -116,10 +118,8 @@ def fetch_mosaic(
     tx1, ty1 = int(east_px // TILE_PX), int(south_px // TILE_PX)
     cols, rows = tx1 - tx0 + 1, ty1 - ty0 + 1
     mosaic = Image.new("RGB", (cols * TILE_PX, rows * TILE_PX))
-    session = requests.Session()
-    session.headers["User-Agent"] = cfg.user_agent
-    downloaded = 0
     cached = 0
+    missing: list[tuple[int, int]] = []
     for tx in range(tx0, tx1 + 1):
         for ty in range(ty0, ty1 + 1):
             path = _tile_path(cache_dir, zoom, tx, ty)
@@ -134,11 +134,51 @@ def fetch_mosaic(
                 except Exception:
                     image = None
             if image is None:
-                image = _download_tile(session, cfg.imagery_tile_url, zoom, tx, ty, cfg)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                image.save(path, "JPEG", quality=90)
-                downloaded += 1
-            mosaic.paste(image, ((tx - tx0) * TILE_PX, (ty - ty0) * TILE_PX))
+                missing.append((tx, ty))
+            else:
+                mosaic.paste(image, ((tx - tx0) * TILE_PX, (ty - ty0) * TILE_PX))
+
+    downloaded = 0
+    if missing:
+        workers = max(1, int(getattr(cfg, "imagery_workers", 1)))
+        workers = min(workers, len(missing))
+        print(
+            f"Downloading {len(missing)} imagery tiles "
+            f"({cached} cached, {workers} parallel requests)..."
+        )
+        thread_state = threading.local()
+
+        def _fetch(tile: tuple[int, int]) -> tuple[int, int, Image.Image]:
+            tx, ty = tile
+            session = getattr(thread_state, "session", None)
+            if session is None:
+                session = requests.Session()
+                session.headers["User-Agent"] = cfg.user_agent
+                thread_state.session = session
+            image = _download_tile(
+                session, cfg.imagery_tile_url, zoom, tx, ty, cfg
+            )
+            path = _tile_path(cache_dir, zoom, tx, ty)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            image.save(path, "JPEG", quality=90)
+            return tx, ty, image
+
+        progress_every = max(1, len(missing) // 10)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_fetch, tile) for tile in missing]
+            try:
+                for future in as_completed(futures):
+                    tx, ty, image = future.result()
+                    mosaic.paste(
+                        image, ((tx - tx0) * TILE_PX, (ty - ty0) * TILE_PX)
+                    )
+                    downloaded += 1
+                    if downloaded % progress_every == 0 or downloaded == len(missing):
+                        print(f"  imagery tiles: {downloaded}/{len(missing)}")
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
 
     manifest_path = cache_dir / "manifest.json"
     manifest = {}

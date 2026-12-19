@@ -26,10 +26,12 @@ desktop.ini
 data/imagery/
 
 # --- Generated build outputs ------------------------------------------------
-# Regenerate with `python build_map.py` (the viewer loads output/*.glb, so a
-# fresh clone needs one build before `python view_model.py`).
+# Regenerate the GLB with `python build_map.py` (the viewer loads
+# output/*.glb, so a fresh clone needs one build before `python view_model.py`).
+# Preview PNGs are optional (`python build_map.py --previews` or
+# `python preview.py`) and are ignored too.
 # Delete the next two lines if you would rather commit the built GLB and
-# preview images too.
+# preview images.
 output/*.glb
 output/preview_*.png
 
